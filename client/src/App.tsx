@@ -14,9 +14,13 @@ function Router() {
       <Route path="/crm" component={Home} />
       <Route path="/schedule" component={Home} />
       <Route path="/attendance" component={Home} />
+      <Route path="/scan-qr" component={Home} />
       <Route path="/students" component={Home} />
       <Route path="/billing" component={Home} />
+      <Route path="/procurement" component={Home} />
       <Route path="/finance" component={Home} />
+      <Route path="/reports" component={Home} />
+      <Route path="/tax" component={Home} />
       <Route path="/portal" component={Home} />
       <Route path="/settings" component={Home} />
       <Route path="/404" component={NotFound} />
