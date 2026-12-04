@@ -64,9 +64,9 @@ export const appRouter = router({
         const passwordHash = await hashPassword(input.password);
         const [existing] = await db.select().from(users).where(eq(users.email, ADMIN_EMAIL)).limit(1);
         if (existing) {
-          await db.update(users).set({ name: "Admin KIDDLES BSD", role: "admin", loginMethod: "email", passwordHash }).where(eq(users.id, existing.id));
+          await db.update(users).set({ name: "Owner KIDDLES BSD", role: "owner", loginMethod: "email", passwordHash }).where(eq(users.id, existing.id));
         } else {
-          await db.insert(users).values({ openId: emailOpenId(ADMIN_EMAIL), name: "Admin KIDDLES BSD", email: ADMIN_EMAIL, role: "admin", loginMethod: "email", passwordHash });
+          await db.insert(users).values({ openId: emailOpenId(ADMIN_EMAIL), name: "Owner KIDDLES BSD", email: ADMIN_EMAIL, role: "owner", loginMethod: "email", passwordHash });
         }
         return { success: true, email: ADMIN_EMAIL } as const;
       }),
@@ -76,7 +76,7 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) throw new Error("Database belum tersedia.");
         const email = normalizeEmail(input.email);
-        if (email === ADMIN_EMAIL && input.role !== "admin") throw new Error("Email admin utama harus tetap memiliki role admin.");
+        if (email === ADMIN_EMAIL && !["admin", "owner"].includes(input.role)) throw new Error("Email utama harus tetap memiliki role admin atau owner.");
         const passwordHash = await hashPassword(input.password);
         const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
         if (existing) {
