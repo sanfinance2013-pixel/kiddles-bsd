@@ -5,6 +5,12 @@ import { trpc } from "@/lib/trpc";
 import { startLogin } from "@/const";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AdminAssistant } from "@/components/AdminAssistant";
+import { PaymentEvidenceReview } from "@/components/PaymentEvidenceReview";
+import { StaffAttendancePage } from "@/components/StaffAttendancePage";
+import { CashflowTrackingPage } from "@/components/CashflowTrackingPage";
+import { InvoiceDetailPanel } from "@/components/InvoiceDetailPanel";
+import { exportMonthlyAccountingPack } from "@/lib/exportAccountingExcel";
+import { openStandardPrint, printStandardSlip, printStandardBpjs, printStandardPph21, printStandardInvoice } from "@/lib/printStandardReports";
 import {
   demoAccountBalances,
   demoAttendance,
@@ -86,6 +92,8 @@ type PageKey =
   | "reports"
   | "tax"
   | "portal"
+  | "staffAttendance"
+  | "cashflow"
   | "settings";
 type ModalKey = "lead" | "student" | "invoice" | "expense" | "class" | null;
 type Tone = "pink" | "lime" | "blue" | "orange" | "ink";
@@ -112,6 +120,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       { key: "schedule", label: "Jadwal & Kelas", icon: CalendarDays },
       { key: "attendance", label: "Absensi", icon: ClipboardCheck, badge: "3" },
       { key: "scan", label: "Scan QR", icon: ScanLine },
+      { key: "staffAttendance", label: "Absensi Karyawan", icon: ShieldCheck },
       { key: "students", label: "Murid", icon: GraduationCap },
     ],
   },
@@ -121,6 +130,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       { key: "billing", label: "Invoice & Pembayaran", icon: Receipt, badge: "8" },
       { key: "procurement", label: "Procurement & Akuntansi", icon: ClipboardList },
       { key: "finance", label: "Keuangan & Laporan", icon: CircleDollarSign },
+      { key: "cashflow", label: "Piutang & Cashflow", icon: WalletCards },
       { key: "reports", label: "Laporan Bulanan", icon: FileBarChart },
       { key: "tax", label: "Pajak Indonesia", icon: FileSpreadsheet },
     ],
@@ -190,6 +200,9 @@ const todayTasks = [
 const money = (value: number) =>
   new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(value);
 
+const timeLabel = (date: Date) => new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" }).format(date);
+const dayLabel = (date: Date) => new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "2-digit", month: "short" }).format(date);
+
 const shortMoney = (value: number) => {
   if (value >= 1000000) return `Rp ${(value / 1000000).toFixed(1).replace(".", ",")} jt`;
   return money(value);
@@ -198,24 +211,46 @@ const shortMoney = (value: number) => {
 const escapeHtml = (value: string) => value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character] ?? character);
 
 function openPrintDocument(title: string, content: string) {
-  const printWindow = window.open("", "_blank", "noopener,noreferrer,width=900,height=760");
-  if (!printWindow) return false;
-  printWindow.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>
-    @page { size: A4; margin: 18mm; } * { box-sizing: border-box; } body { font-family: Arial, sans-serif; color: #17202b; margin: 0; line-height: 1.45; } .doc { max-width: 760px; margin: auto; } .head { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; border-bottom: 3px solid #17202b; padding-bottom: 18px; } .brand { font-size: 24px; font-weight: 800; letter-spacing: -.04em; } .muted { color: #68717b; font-size: 12px; } h1 { font-size: 25px; margin: 26px 0 4px; } h2 { font-size: 15px; margin: 26px 0 9px; } .meta { text-align: right; font-size: 12px; } .box { background: #f4f5f3; padding: 14px 16px; border-radius: 10px; margin-top: 20px; } table { width: 100%; border-collapse: collapse; font-size: 13px; } th, td { text-align: left; padding: 10px 0; border-bottom: 1px solid #dfe2df; } th:last-child, td:last-child { text-align: right; } .total td { border-bottom: 0; font-size: 16px; font-weight: 800; padding-top: 16px; } .footer { margin-top: 42px; border-top: 1px solid #dfe2df; padding-top: 14px; font-size: 11px; color: #68717b; } .signature { display: flex; justify-content: space-between; margin-top: 52px; text-align: center; font-size: 12px; } .signature span { display: block; border-top: 1px solid #17202b; padding-top: 7px; min-width: 180px; } @media print { .no-print { display: none; } }
-  </style></head><body><main class="doc">${content}</main><script>window.onload=function(){window.focus();window.print();};</script></body></html>`);
-  printWindow.document.close();
-  return true;
+  return openStandardPrint(title, content);
 }
 
-function printInvoice(invoice: (typeof invoices)[number]) {
-  const printed = openPrintDocument(`Invoice ${invoice.id}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Kids Learning Chinese · Fun learning, clear operations</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>INVOICE</strong><br>${escapeHtml(invoice.id)}<br>${escapeHtml(invoice.due)}</div></div><h1>Tagihan Program Belajar</h1><div class="box"><strong>Ditagihkan kepada</strong><br>${escapeHtml(invoice.student)}<br><span class="muted">Program ${escapeHtml(invoice.package)} · Cabang KIDDLES BSD</span></div><h2>Rincian pembayaran</h2><table><thead><tr><th>Deskripsi</th><th>Nominal</th></tr></thead><tbody><tr><td>${escapeHtml(invoice.package)}</td><td>${money(invoice.amount)}</td></tr><tr><td>Biaya administrasi</td><td>${money(0)}</td></tr><tr><td>Pajak</td><td>${money(0)}</td></tr><tr class="total"><td>Total tagihan</td><td>${money(invoice.amount)}</td></tr></tbody></table><div class="box"><strong>Status: ${escapeHtml(invoice.status)}</strong><br><span class="muted">Jatuh tempo: ${escapeHtml(invoice.due)} · Pembayaran dapat dikonfirmasi melalui admin KIDDLES BSD.</span></div><div class="footer">Dokumen ini diterbitkan oleh KIDDLES BSD dan dapat digunakan sebagai bukti tagihan. Simpan sebagai PDF melalui dialog Print browser.</div>`);
-  return printed;
+
+function printInvoice(invoice: { id: string | number; student: string; package: string; amount: number; due: string; status: string }): boolean {
+  return printStandardInvoice(money, escapeHtml, {
+    id: String(invoice.id),
+    student: invoice.student,
+    packageName: invoice.package,
+    amount: invoice.amount,
+    due: invoice.due,
+    status: invoice.status,
+  });
 }
+
 
 function printPayroll(name: string, period: string, gross: number, tax: number, deductions: number) {
-  const net = gross - tax - deductions;
-  return openPrintDocument(`Slip Payroll ${name}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Teacher payroll statement</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>SLIP HONOR</strong><br>Periode ${escapeHtml(period)}</div></div><h1>Slip Honor Guru</h1><div class="box"><strong>${escapeHtml(name)}</strong><br><span class="muted">Pengajar KIDDLES BSD · Status: Menunggu ditinjau</span></div><h2>Rincian honor</h2><table><tbody><tr><td>Honor kotor</td><td>${money(gross)}</td></tr><tr><td>Pajak / potongan pajak</td><td>-${money(tax)}</td></tr><tr><td>Potongan lain</td><td>-${money(deductions)}</td></tr><tr class="total"><td>Honor bersih</td><td>${money(net)}</td></tr></tbody></table><div class="signature"><span>Disiapkan Admin</span><span>Disetujui Owner</span></div><div class="footer">Dokumen payroll internal KIDDLES BSD. Simpan sebagai PDF melalui dialog Print browser.</div>`);
+  // Template standar (BPJS + PPh 21 TER). Parameter gross/tax/deductions di-map ke dummy layout;
+  // honor memakai gross agar tetap bisa dipanggil dari UI lama.
+  const honor = gross > 0 ? Math.max(0, gross - 500000) : 9000000;
+  const tunjangan = gross > 0 ? Math.min(500000, gross) : 500000;
+  const ok = printStandardSlip(money, escapeHtml, {
+    name: name || "Kak Sari Wijaya",
+    period: period || "November 2026",
+    honor: honor || 9000000,
+    tunjangan: gross > 0 ? 500000 : 500000,
+    sessionsNote: gross > 0 ? `Honor bruto ${money(gross)} (data UI)` : "36 sesi × Rp 250.000",
+    terRate: gross > 0 && tax > 0 ? Math.min(0.05, tax / Math.max(gross, 1)) : 0.015,
+  });
+  return ok;
 }
+
+function printDummyBpjsReport(period = "November 2026") {
+  return printStandardBpjs(money, escapeHtml, period);
+}
+
+function printDummyPph21Report(period = "November 2026") {
+  return printStandardPph21(money, escapeHtml, period);
+}
+
 
 const pathByPage: Record<PageKey, string> = {
   dashboard: "/",
@@ -231,6 +266,8 @@ const pathByPage: Record<PageKey, string> = {
   reports: "/reports",
   tax: "/tax",
   portal: "/portal",
+  staffAttendance: "/staff-attendance",
+  cashflow: "/cashflow",
   settings: "/settings",
 };
 
@@ -432,6 +469,7 @@ const homeItemsByRole: Record<string, HomeIconItem[]> = {
     { label: "Jadwal", helper: "6 kelas", icon: CalendarDays, tone: "blue", page: "schedule" },
     { label: "Absensi", helper: "3 belum", icon: ClipboardCheck, tone: "lime", page: "attendance", badge: "3" },
     { label: "Scan QR", helper: "Kelas aktif", icon: ScanLine, tone: "pink", page: "scan", primary: true },
+    { label: "Absensi staf", helper: "GPS + selfie", icon: ShieldCheck, tone: "blue", page: "staffAttendance" },
     { label: "Invoice", helper: "8 perlu aksi", icon: ReceiptText, tone: "orange", page: "billing", badge: "8" },
     { label: "Procurement", helper: "Belanja & jurnal", icon: ClipboardList, tone: "blue", page: "procurement" },
     { label: "Keuangan", helper: "Omzet & laba", icon: CircleDollarSign, tone: "orange", page: "finance" },
@@ -635,12 +673,19 @@ function CrmPage({ onAction, onNotify, query }: { onAction: (modal: Exclude<Moda
   return <div className="page-stack"><SectionHeader eyebrow="Pendaftaran & CRM" title="Pipeline calon murid" description="Kelola lead dari kontak pertama sampai konversi menjadi murid. Data tersimpan di database." action="Tambah calon murid" onAction={() => onAction("lead")} /><div className="toolbar-row"><div className="filter-chips"><button className="filter-chip filter-chip--active">Semua <strong>{filtered.length}</strong></button><button className="filter-chip">Trial minggu ini</button><button className="filter-chip">Perlu follow-up</button></div><button className="button button--outline"><SlidersHorizontal size={15} /> Filter</button></div><div className="pipeline-grid">{columns.map((column) => { const items = filtered.filter((lead) => lead.status === column.key); return <div className="pipeline-column" key={column.key}><div className="pipeline-heading"><span className={`pipeline-dot pipeline-dot--${column.tone}`} /><strong>{column.label}</strong><span>{items.length}</span><button className="icon-button" onClick={() => onAction("lead")}><Plus size={16} /></button></div><div className="pipeline-cards">{items.map((lead) => <div className="lead-card" key={lead.id}><div className="lead-card-top"><Avatar initials={lead.fullName.split(" ").map((part) => part[0]).join("").slice(0, 2)} tone={column.tone} size="sm" /><select className="lead-status-select" value={lead.status} onChange={(event) => setStatus(lead.id, event.target.value)} aria-label="Status lead">{columns.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></div><strong>{lead.fullName}</strong><span className="lead-guardian">Orang tua: {lead.guardianName}</span><div className="lead-card-meta"><StatusPill tone={column.tone}>{lead.program}</StatusPill><span><CalendarClock size={13} /> {lead.trialAt ? new Intl.DateTimeFormat("id-ID", { dateStyle: "medium" }).format(new Date(lead.trialAt)) : "Trial belum dijadwalkan"}</span></div><div className="lead-card-footer"><span>{lead.source}</span>{lead.status === "enrolled" ? <span className="text-lime">Sudah jadi murid</span> : <button onClick={() => convert.mutate({ leadId: lead.id, remainingSessions: 0 })}>Konversi ke murid <ChevronRight size={14} /></button>}</div></div>)}<button className="add-card-button" onClick={() => onAction("lead")}><Plus size={16} /> Tambah lead</button></div></div>; })}</div><div className="insight-banner"><Sparkles size={18} /><span><strong>Data pipeline tersimpan:</strong> setiap perubahan status dan konversi dicatat dalam activity log.</span><button onClick={() => onAction("lead")}>Catat follow-up <ChevronRight size={15} /></button></div></div>;
 }
 
-function SchedulePage({ onAction }: { onAction: (modal: Exclude<ModalKey, null>) => void }) {
+function SchedulePage({ onAction, onNotify }: { onAction: (modal: Exclude<ModalKey, null>) => void; onNotify?: (message: string) => void }) {
+  const utils = trpc.useUtils();
   const sessionsQuery = trpc.domain.schedule.upcoming.useQuery(undefined, { retry: false });
   const sessions = sessionsQuery.data ?? [];
-  const dayLabel = (date: Date) => new Intl.DateTimeFormat("id-ID", { weekday: "short" }).format(date).replace(".", "");
-  const timeLabel = (date: Date) => new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
-  return <div className="page-stack"><SectionHeader eyebrow="Operasional" title="Jadwal & kelas" description="Sesi kelas dibaca dari database operasional. Tambah kelas tetap tersedia melalui workflow jadwal." action="Tambah kelas" onAction={() => onAction("class")} /><div className="calendar-toolbar"><div className="calendar-heading"><button className="icon-button"><ChevronRight className="rotate-180" size={17} /></button><strong>{new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(new Date())}</strong><button className="icon-button"><ChevronRight size={17} /></button><button className="button button--soft">Hari ini</button></div><div className="filter-chips"><button className="filter-chip filter-chip--active">Semua program</button><button className="filter-chip">Semua guru <ChevronDown size={14} /></button><button className="filter-chip">Semua ruang <ChevronDown size={14} /></button></div></div><section className="panel schedule-panel"><div className="schedule-list">{sessions.map((item) => { const start = new Date(item.startsAt); const end = new Date(item.endsAt); const duration = Math.max(0, Math.round((end.getTime() - start.getTime()) / 60000)); return <div className="schedule-row" key={item.id}><div className="schedule-time"><strong>{timeLabel(start)}</strong><span>{duration} mnt</span></div><div className="schedule-color schedule-color--blue" /><div className="schedule-main"><div><strong>{item.className}</strong><StatusPill tone={item.qrStatus === "active" ? "lime" : "blue"}>{item.program}</StatusPill></div><span><UserRound size={14} /> {item.teacherUserId ? `Guru #${item.teacherUserId}` : "Guru belum ditentukan"} <i /> <span className="schedule-room">{item.room ?? "Ruang belum ditentukan"}</span></span></div><div className="schedule-capacity"><span>{dayLabel(start)} · {timeLabel(start)}–{timeLabel(end)}</span><small>{item.status}</small></div><button className="icon-button"><MoreHorizontal size={18} /></button></div>; })}{!sessions.length && <div className="empty-table-state">Belum ada sesi kelas dari database.</div>}</div><div className="conflict-row"><AlertTriangle size={16} /><span><strong>Validasi bentrok:</strong> hubungkan master kelas dan guru untuk menandai bentrok jadwal secara otomatis.</span><button onClick={() => onAction("class")}>Tambah jadwal <ChevronRight size={14} /></button></div></section></div>;
+  const setQr = trpc.domain.schedule.setQrStatus.useMutation({
+    onSuccess: async () => { await utils.domain.schedule.upcoming.invalidate(); onNotify?.("Status QR diperbarui."); },
+    onError: (e) => onNotify?.(e.message),
+  });
+  const demoNow = trpc.domain.schedule.createDemoNow.useMutation({
+    onSuccess: async () => { await utils.domain.schedule.upcoming.invalidate(); onNotify?.("Sesi demo aktif (±2 jam) siap untuk scan QR."); },
+    onError: (e) => onNotify?.(e.message),
+  });
+  return <div className="page-stack"><SectionHeader eyebrow="Operasional" title="Jadwal & kelas" description="Sesi tersimpan di database. Buat sesi baru atau aktifkan QR untuk absensi murid." action="Tambah kelas" onAction={() => onAction("class")} /><div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}><button className="button button--dark" type="button" onClick={() => onAction("class")}><Plus size={15} /> Buat sesi kelas</button><button className="button button--soft" type="button" disabled={demoNow.isPending} onClick={() => demoNow.mutate()}>Buat sesi demo aktif sekarang (uji QR)</button></div><section className="panel schedule-panel"><div className="schedule-list">{sessions.map((item) => { const start = new Date(item.startsAt); const end = new Date(item.endsAt); const duration = Math.max(0, Math.round((end.getTime() - start.getTime()) / 60000)); return <div className="schedule-row" key={item.id}><div className="schedule-time"><strong>{timeLabel(start)}</strong><span>{duration} mnt</span></div><div className="schedule-color schedule-color--blue" /><div className="schedule-main"><div><strong>{item.className}</strong><StatusPill tone={item.qrStatus === "active" ? "lime" : "blue"}>{item.program}</StatusPill></div><span>QR: {item.qrStatus} · {item.room ?? "Ruang TBD"}</span></div><div className="schedule-capacity"><span>{dayLabel(start)} · {timeLabel(start)}–{timeLabel(end)}</span><small>{item.status}</small></div><div style={{ display: "flex", gap: 6 }}>{item.qrStatus !== "active" ? <button className="button button--soft" type="button" onClick={() => setQr.mutate({ sessionId: item.id, qrStatus: "active" })}>Aktifkan QR</button> : <button className="button button--outline" type="button" onClick={() => setQr.mutate({ sessionId: item.id, qrStatus: "closed" })}>Tutup QR</button>}</div></div>; })}{!sessions.length && <div className="empty-table-state">Belum ada sesi. Buat sesi atau tekan "sesi demo aktif sekarang".</div>}</div></section></div>;
 }
 
 function AttendancePage({ onNotify }: { onNotify: (message: string) => void }) {
@@ -660,14 +705,22 @@ function AttendancePage({ onNotify }: { onNotify: (message: string) => void }) {
   return <div className="page-stack"><SectionHeader eyebrow="Absensi database" title={`Absensi ${sessionTitle}`} description={activeSession ? `${activeSession.room ?? "Ruang belum ditentukan"} · Pilih status, lalu sistem menyimpan secara idempotent.` : "Buat sesi kelas terlebih dahulu untuk mulai absensi."} action="Simpan absensi" onAction={() => onNotify(completed ? "Absensi sesi sudah lengkap." : "Lengkapi status murid yang hadir di sesi ini.")} /><div className="attendance-overview"><div className="attendance-progress"><div className="progress-ring"><strong>{Object.keys(checked).length}</strong><span>/ {attendanceStudents.length} terisi</span></div><div><strong>{completed ? "Absensi lengkap" : "Absensi belum lengkap"}</strong><span>{activeSession ? "Status disimpan ke server saat dipilih." : "Tidak ada sesi aktif."}</span></div></div><div className="attendance-stats"><div><span>Hadir</span><strong className="text-lime">{Object.values(checked).filter((status) => status === "Hadir").length}</strong></div><div><span>Izin</span><strong className="text-blue">{Object.values(checked).filter((status) => status === "Izin").length}</strong></div><div><span>Sakit</span><strong className="text-orange">{Object.values(checked).filter((status) => status === "Sakit").length}</strong></div><div><span>Alpa</span><strong className="text-pink">{Object.values(checked).filter((status) => status === "Alpa").length}</strong></div></div></div><section className="panel attendance-panel"><div className="attendance-head"><div><strong>Daftar murid aktif</strong><span>Tap status yang sesuai. Scan ulang atau klik ulang tidak mengurangi saldo dua kali.</span></div><button className="button button--outline" onClick={markAllPresent} disabled={!activeSession}><Check size={15} /> Tandai semua hadir</button></div><div className="attendance-list">{attendanceStudents.map((student) => <div className="attendance-row" key={student.id}><div className="person-cell"><Avatar initials={student.fullName.split(" ").map((part) => part[0]).join("").slice(0, 2)} tone="pink" /><span><strong>{student.fullName}</strong><small>{student.program} · sisa {student.remainingSessions} sesi</small></span></div><div className="attendance-actions">{["Hadir", "Izin", "Sakit", "Alpa"].map((status) => <button key={status} className={`attendance-button attendance-button--${status.toLowerCase()} ${checked[student.id] === status ? "is-selected" : ""}`} onClick={() => toggle(student.id, status)} disabled={!activeSession}>{checked[student.id] === status && <Check size={13} />}{status}</button>)}</div><button className="icon-button"><MoreHorizontal size={18} /></button></div>)}</div>{!attendanceStudents.length && <div className="empty-table-state">Belum ada murid aktif dari database.</div>}</section></div>;
 }
 
-function StudentsPage({ onAction, query }: { onAction: (modal: Exclude<ModalKey, null>) => void; query: string }) {
+function StudentsPage({ onAction, onNotify, query }: { onAction: (modal: Exclude<ModalKey, null>) => void; onNotify?: (message: string) => void; query: string }) {
   const studentsQuery = trpc.domain.students.list.useQuery({ limit: 200 }, { retry: false });
+  const issueQr = trpc.domain.students.issueQrToken.useMutation({
+    onSuccess: (res) => {
+      const msg = `QR murid diterbitkan. Token: ${res.token}`;
+      onNotify?.(msg);
+      try { void navigator.clipboard.writeText(res.token); onNotify?.("Token QR disalin ke clipboard. Tempel di Scan QR (kode manual) untuk uji."); } catch { /* ignore */ }
+    },
+    onError: (e) => onNotify?.(e.message),
+  });
   const rows = studentsQuery.data ?? [];
   const filtered = rows.filter((student) => `${student.fullName} ${student.guardianName} ${student.program} ${student.studentNo}`.toLowerCase().includes(query.toLowerCase()));
   const active = rows.filter((student) => student.status === "active").length;
   const lowBalance = rows.filter((student) => student.remainingSessions <= 3).length;
   const leave = rows.filter((student) => student.status === "leave").length;
-  return <div className="page-stack"><SectionHeader eyebrow="Data murid" title="Murid aktif" description="Data murid dibaca dari database operasional KIDDLES BSD." action="Tambah murid" onAction={() => onAction("student")} /><div className="stats-strip"><div><span>Total murid</span><strong>{rows.length}</strong><small>Data terdaftar</small></div><div><span>Aktif</span><strong>{active}</strong><small>Status belajar aktif</small></div><div><span>Hampir habis</span><strong className="text-orange">{lowBalance}</strong><small>Sisa sesi ≤ 3</small></div><div><span>Cuti</span><strong>{leave}</strong><small>Status cuti</small></div></div><section className="panel table-panel"><div className="table-toolbar"><div className="filter-chips"><button className="filter-chip filter-chip--active">Semua murid <strong>{rows.length}</strong></button><button className="filter-chip">Aktif <strong>{active}</strong></button><button className="filter-chip">Hampir habis <strong>{lowBalance}</strong></button></div><button className="button button--outline"><Download size={15} /> Ekspor</button></div><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>Murid</th><th>Program</th><th>Orang tua/wali</th><th>Sisa sesi</th><th>Status murid</th><th>Status kelas</th><th /></tr></thead><tbody>{filtered.map((student) => <tr key={student.id}><td><div className="person-cell"><Avatar initials={student.fullName.split(" ").map((part) => part[0]).join("").slice(0, 2)} tone="pink" /><span><strong>{student.fullName}</strong><small>ID: {student.studentNo}</small></span></div></td><td><StatusPill tone="blue">{student.program}</StatusPill></td><td>{student.guardianName}</td><td><strong className={student.remainingSessions <= 3 ? "text-orange" : ""}>{student.remainingSessions}</strong> sesi</td><td><StatusPill tone={student.status === "active" ? "lime" : "orange"}>{student.status}</StatusPill></td><td><StatusPill tone={student.classStatus === "active" ? "lime" : "orange"}>{student.classStatus === "active" ? "Aktif" : "Tidak aktif"}</StatusPill></td><td><button className="icon-button"><MoreHorizontal size={18} /></button></td></tr>)}{!filtered.length && <tr><td colSpan={7}><div className="empty-table-state">Belum ada data murid dari database.</div></td></tr>}</tbody></table></div></section></div>;
+  return <div className="page-stack"><SectionHeader eyebrow="Data murid" title="Murid aktif" description="Data murid dari database. Issue QR untuk absensi scan." action="Tambah murid" onAction={() => onAction("student")} /><div className="stats-strip"><div><span>Total murid</span><strong>{rows.length}</strong><small>Data terdaftar</small></div><div><span>Aktif</span><strong>{active}</strong><small>Status belajar aktif</small></div><div><span>Hampir habis</span><strong className="text-orange">{lowBalance}</strong><small>Sisa sesi ≤ 3</small></div><div><span>Cuti</span><strong>{leave}</strong><small>Status cuti</small></div></div><section className="panel table-panel"><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>Murid</th><th>Program</th><th>Orang tua/wali</th><th>Sisa sesi</th><th>Status</th><th>QR</th></tr></thead><tbody>{filtered.map((student) => <tr key={student.id}><td><div className="person-cell"><Avatar initials={student.fullName.split(" ").map((part) => part[0]).join("").slice(0, 2)} tone="pink" /><span><strong>{student.fullName}</strong><small>ID: {student.studentNo}</small></span></div></td><td><StatusPill tone="blue">{student.program}</StatusPill></td><td>{student.guardianName}</td><td><strong className={student.remainingSessions <= 3 ? "text-orange" : ""}>{student.remainingSessions}</strong></td><td><StatusPill tone={student.status === "active" ? "lime" : "orange"}>{student.status}</StatusPill></td><td><button className="button button--soft" type="button" disabled={issueQr.isPending} onClick={() => issueQr.mutate({ studentId: student.id })}>Issue QR</button></td></tr>)}{!filtered.length && <tr><td colSpan={6}><div className="empty-table-state">Belum ada murid. Tambah murid atau convert dari CRM.</div></td></tr>}</tbody></table></div></section></div>;
 }
 
 function PaymentEvidenceUploader({ onNotify }: { onNotify: (message: string) => void }) {
@@ -694,6 +747,15 @@ function PaymentEvidenceUploader({ onNotify }: { onNotify: (message: string) => 
 }
 
 function BillingPage({ onAction, onNotify, query }: { onAction: (modal: Exclude<ModalKey, null>) => void; onNotify: (message: string) => void; query: string }) {
+  const [trackingInvoiceId, setTrackingInvoiceId] = useState<number | null>(null);
+  const utils = trpc.useUtils();
+  const seedDemo = trpc.domain.billing.seedDemoTracking.useMutation({
+    onSuccess: async (res) => {
+      await utils.domain.billing.listInvoices.invalidate();
+      onNotify(res.message + ` Contoh: ${res.invoices.map((i) => i.invoiceNumber).join(", ")}`);
+    },
+    onError: (e) => onNotify(e.message || "Gagal inject data contoh. Cek DATABASE_URL & migrasi."),
+  });
   const invoicesQuery = trpc.domain.billing.listInvoices.useQuery(undefined, { retry: false });
   const filtered = (invoicesQuery.data ?? []).filter((invoice) => `${invoice.invoiceNumber} ${invoice.student?.fullName ?? ""} ${invoice.package?.name ?? ""}`.toLowerCase().includes(query.toLowerCase()));
   const packagesQuery = trpc.domain.billing.packages.useQuery(undefined, { retry: false });
@@ -702,7 +764,7 @@ function BillingPage({ onAction, onNotify, query }: { onAction: (modal: Exclude<
   const [bulkForm, setBulkForm] = useState({ packageId: "", dueDate: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 10).toISOString().slice(0, 10), discount: "0", adminFee: "0", tax: "0" });
   const selectedPackage = (packagesQuery.data ?? []).find((item) => item.id === Number(bulkForm.packageId));
   const submitBulk = (event: React.FormEvent) => { event.preventDefault(); if (!bulkForm.packageId) { onNotify("Pilih paket invoice terlebih dahulu."); return; } if (!window.confirm(`Generate invoice untuk ${candidatesQuery.data?.length ?? 0} murid yang status murid dan kelasnya aktif?`)) return; generateBulk.mutate({ packageId: Number(bulkForm.packageId), dueDate: new Date(`${bulkForm.dueDate}T23:59:59`), discount: Number(bulkForm.discount || 0), adminFee: Number(bulkForm.adminFee || 0), tax: Number(bulkForm.tax || 0) }); };
-  return <div className="page-stack"><PaymentEvidenceUploader onNotify={onNotify} /><SectionHeader eyebrow="Keuangan" title="Invoice & pembayaran" description="Pantau tagihan, verifikasi pembayaran, dan buat invoice satu per satu atau sekaligus untuk murid dengan kelas aktif." action="Buat invoice manual" onAction={() => onAction("invoice")} /><section className="panel bulk-invoice-panel"><div className="bulk-invoice-copy"><span className="eyebrow">Generate otomatis</span><h3>Invoice semua kelas aktif</h3><p>Hanya murid dengan status murid <strong>Aktif</strong> dan status kelas <strong>Aktif</strong> yang menjadi kandidat. Invoice yang sama pada tanggal jatuh tempo tidak dibuat dua kali.</p><div className="bulk-invoice-count"><strong>{candidatesQuery.data?.length ?? 0}</strong><span>kandidat kelas aktif</span></div></div><form className="bulk-invoice-form" onSubmit={submitBulk}><label><span>Paket invoice</span><select value={bulkForm.packageId} onChange={(event) => setBulkForm({ ...bulkForm, packageId: event.target.value })}><option value="">Pilih paket</option>{(packagesQuery.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)} · {item.sessionCount} sesi</option>)}</select></label><label><span>Jatuh tempo</span><input type="date" value={bulkForm.dueDate} onChange={(event) => setBulkForm({ ...bulkForm, dueDate: event.target.value })} /></label><label><span>Diskon total (Rp)</span><input type="number" min="0" value={bulkForm.discount} onChange={(event) => setBulkForm({ ...bulkForm, discount: event.target.value })} /></label><label><span>Biaya admin (Rp)</span><input type="number" min="0" value={bulkForm.adminFee} onChange={(event) => setBulkForm({ ...bulkForm, adminFee: event.target.value })} /></label><label><span>Pajak (Rp)</span><input type="number" min="0" value={bulkForm.tax} onChange={(event) => setBulkForm({ ...bulkForm, tax: event.target.value })} /></label><div className="bulk-invoice-action"><span>{selectedPackage ? `Total per anak: ${money(selectedPackage.price - Number(bulkForm.discount || 0) + Number(bulkForm.adminFee || 0) + Number(bulkForm.tax || 0))}` : "Pilih paket untuk melihat total."}</span><button className="button button--dark" disabled={generateBulk.isPending || !candidatesQuery.data?.length}><ReceiptText size={15} /> {generateBulk.isPending ? "Membuat..." : "Generate semua aktif"}</button></div></form></section><div className="stats-strip stats-strip--billing"><div><span>Outstanding</span><strong>Rp 6,4 jt</strong><small>8 invoice terbuka</small></div><div><span>Jatuh tempo minggu ini</span><strong className="text-orange">Rp 4,2 jt</strong><small>5 invoice</small></div><div><span>Sudah diterima</span><strong className="text-lime">Rp 28,6 jt</strong><small>Oktober 2026</small></div><div><span>Rasio pelunasan</span><strong>83%</strong><small>+6% vs bulan lalu</small></div></div><section className="panel table-panel"><div className="table-toolbar"><div className="filter-chips"><button className="filter-chip filter-chip--active">Semua <strong>24</strong></button><button className="filter-chip">Belum bayar <strong>8</strong></button><button className="filter-chip">Jatuh tempo <strong>5</strong></button><button className="filter-chip">Lunas <strong>16</strong></button></div><button className="button button--outline"><Download size={15} /> Ekspor</button></div><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>No. invoice</th><th>Murid</th><th>Paket</th><th>Nominal</th><th>Jatuh tempo</th><th>Status</th><th>Aksi</th></tr></thead><tbody>{filtered.map((invoice) => <tr key={invoice.id}><td><strong className="invoice-id">{invoice.invoiceNumber}</strong></td><td>{invoice.student?.fullName ?? `Murid #${invoice.studentId}`}</td><td>{invoice.package?.name ?? "Paket tidak tersedia"}</td><td><strong>{money(invoice.total)}</strong></td><td>{new Intl.DateTimeFormat("id-ID").format(new Date(invoice.dueDate))}</td><td><StatusPill tone={invoice.status === "paid" ? "lime" : invoice.status === "overdue" ? "pink" : "orange"}>{invoice.status}</StatusPill></td><td><div className="table-actions"><button className="text-button" onClick={() => onNotify(`Pengingat untuk ${invoice.student?.fullName ?? `Murid #${invoice.studentId}`} siap dikirim via WhatsApp.`)}><MessageCircle size={14} /> WA</button><button className="text-button" onClick={() => { const printable = { id: invoice.invoiceNumber, student: invoice.student?.fullName ?? `Murid #${invoice.studentId}`, package: invoice.package?.name ?? "Paket", amount: invoice.total, due: new Intl.DateTimeFormat("id-ID").format(new Date(invoice.dueDate)), status: invoice.status, tone: "orange" as Tone }; if (!printInvoice(printable)) onNotify("Popup diblokir browser. Izinkan popup untuk mencetak invoice."); }}><Download size={14} /> PDF</button><button className="icon-button"><MoreHorizontal size={18} /></button></div></td></tr>)}</tbody></table></div></section></div>;
+  return <div className="page-stack"><PaymentEvidenceUploader onNotify={onNotify} /><PaymentEvidenceReview onNotify={onNotify} /><div className="panel" style={{marginBottom:12,display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",justifyContent:"space-between"}}><div><strong>Data contoh tracking</strong><p style={{margin:"4px 0 0",fontSize:13,color:"#68717b"}}>Inject 1 murid demo + 2 invoice (partial & overdue) agar bisa klik nomor invoice dan lihat alur proses.</p></div><button type="button" className="button button--dark" disabled={seedDemo.isPending} onClick={() => seedDemo.mutate()}>{seedDemo.isPending ? "Menyiapkan..." : "Inject data contoh"}</button></div><SectionHeader eyebrow="Keuangan" title="Invoice & pembayaran" description="Pantau tagihan, verifikasi pembayaran, dan buat invoice satu per satu atau sekaligus untuk murid dengan kelas aktif." action="Buat invoice manual" onAction={() => onAction("invoice")} /><section className="panel bulk-invoice-panel"><div className="bulk-invoice-copy"><span className="eyebrow">Generate otomatis</span><h3>Invoice semua kelas aktif</h3><p>Hanya murid dengan status murid <strong>Aktif</strong> dan status kelas <strong>Aktif</strong> yang menjadi kandidat. Invoice yang sama pada tanggal jatuh tempo tidak dibuat dua kali.</p><div className="bulk-invoice-count"><strong>{candidatesQuery.data?.length ?? 0}</strong><span>kandidat kelas aktif</span></div></div><form className="bulk-invoice-form" onSubmit={submitBulk}><label><span>Paket invoice</span><select value={bulkForm.packageId} onChange={(event) => setBulkForm({ ...bulkForm, packageId: event.target.value })}><option value="">Pilih paket</option>{(packagesQuery.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)} · {item.sessionCount} sesi</option>)}</select></label><label><span>Jatuh tempo</span><input type="date" value={bulkForm.dueDate} onChange={(event) => setBulkForm({ ...bulkForm, dueDate: event.target.value })} /></label><label><span>Diskon total (Rp)</span><input type="number" min="0" value={bulkForm.discount} onChange={(event) => setBulkForm({ ...bulkForm, discount: event.target.value })} /></label><label><span>Biaya admin (Rp)</span><input type="number" min="0" value={bulkForm.adminFee} onChange={(event) => setBulkForm({ ...bulkForm, adminFee: event.target.value })} /></label><label><span>Pajak (Rp)</span><input type="number" min="0" value={bulkForm.tax} onChange={(event) => setBulkForm({ ...bulkForm, tax: event.target.value })} /></label><div className="bulk-invoice-action"><span>{selectedPackage ? `Total per anak: ${money(selectedPackage.price - Number(bulkForm.discount || 0) + Number(bulkForm.adminFee || 0) + Number(bulkForm.tax || 0))}` : "Pilih paket untuk melihat total."}</span><button className="button button--dark" disabled={generateBulk.isPending || !candidatesQuery.data?.length}><ReceiptText size={15} /> {generateBulk.isPending ? "Membuat..." : "Generate semua aktif"}</button></div></form></section><div className="stats-strip stats-strip--billing"><div><span>Outstanding</span><strong>Rp 6,4 jt</strong><small>8 invoice terbuka</small></div><div><span>Jatuh tempo minggu ini</span><strong className="text-orange">Rp 4,2 jt</strong><small>5 invoice</small></div><div><span>Sudah diterima</span><strong className="text-lime">Rp 28,6 jt</strong><small>Oktober 2026</small></div><div><span>Rasio pelunasan</span><strong>83%</strong><small>+6% vs bulan lalu</small></div></div><section className="panel table-panel"><div className="table-toolbar"><div className="filter-chips"><button className="filter-chip filter-chip--active">Semua <strong>24</strong></button><button className="filter-chip">Belum bayar <strong>8</strong></button><button className="filter-chip">Jatuh tempo <strong>5</strong></button><button className="filter-chip">Lunas <strong>16</strong></button></div><button className="button button--outline"><Download size={15} /> Ekspor</button></div><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>No. invoice</th><th>Murid</th><th>Paket</th><th>Nominal</th><th>Jatuh tempo</th><th>Status</th><th>Aksi</th></tr></thead><tbody>{filtered.map((invoice) => <tr key={invoice.id}><td><button type="button" className="text-button" style={{ fontWeight: 700 }} onClick={() => setTrackingInvoiceId(invoice.id)} title="Lihat tracking proses"><strong className="invoice-id">{invoice.invoiceNumber}</strong></button></td><td>{invoice.student?.fullName ?? `Murid #${invoice.studentId}`}</td><td>{invoice.package?.name ?? "Paket tidak tersedia"}</td><td><strong>{money(invoice.total)}</strong></td><td>{new Intl.DateTimeFormat("id-ID").format(new Date(invoice.dueDate))}</td><td><StatusPill tone={invoice.status === "paid" ? "lime" : invoice.status === "overdue" ? "pink" : "orange"}>{invoice.status}</StatusPill></td><td><div className="table-actions"><button className="text-button" onClick={() => onNotify(`Pengingat untuk ${invoice.student?.fullName ?? `Murid #${invoice.studentId}`} siap dikirim via WhatsApp.`)}><MessageCircle size={14} /> WA</button><button className="text-button" onClick={() => { const printable = { id: invoice.invoiceNumber, student: invoice.student?.fullName ?? `Murid #${invoice.studentId}`, package: invoice.package?.name ?? "Paket", amount: invoice.total, due: new Intl.DateTimeFormat("id-ID").format(new Date(invoice.dueDate)), status: invoice.status, tone: "orange" as Tone }; if (!printInvoice(printable)) onNotify("Popup diblokir browser. Izinkan popup untuk mencetak invoice."); }}><Download size={14} /> PDF</button><button className="icon-button"><MoreHorizontal size={18} /></button></div></td></tr>)}</tbody></table></div></section>{trackingInvoiceId != null && <InvoiceDetailPanel invoiceId={trackingInvoiceId} onClose={() => setTrackingInvoiceId(null)} />}</div>;
 }
 
 function ProcurementPage({ onNotify }: { onNotify: (message: string) => void }) {
@@ -743,14 +805,171 @@ function FinancePage({ onAction, onNotify }: { onAction: (modal: Exclude<ModalKe
 function MonthlyReportsPage({ onNotify }: { onNotify: (message: string) => void }) {
   const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
   const reportQuery = trpc.domain.accounting.monthlyReport.useQuery({ period }, { retry: false });
+  const taxQuery = trpc.domain.tax.monthlyReport.useQuery({ period }, { retry: false });
+  const invoicesQuery = trpc.domain.billing.listInvoices.useQuery(undefined, { retry: false });
+  const studentsQuery = trpc.domain.students.list.useQuery({ limit: 200 }, { retry: false });
   const report = reportQuery.data;
-  const printReport = () => {
-    if (!report) return;
+  const taxReport = taxQuery.data;
+
+  const periodLabel = (() => {
+    const [y, m] = period.split("-").map(Number);
+    if (!y || !m) return period;
+    return new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
+  })();
+
+  const invoicesInPeriod = (invoicesQuery.data ?? []).filter((invoice) => {
+    const due = new Date(invoice.dueDate);
+    return due.getFullYear() === Number(period.slice(0, 4)) && due.getMonth() + 1 === Number(period.slice(5, 7));
+  });
+  const paidInvoices = invoicesInPeriod.filter((invoice) => invoice.status === "paid");
+  const openInvoices = invoicesInPeriod.filter((invoice) => invoice.status !== "paid");
+  const invoiceTotal = invoicesInPeriod.reduce((sum, invoice) => sum + (invoice.total ?? 0), 0);
+  const paidTotal = paidInvoices.reduce((sum, invoice) => sum + (invoice.total ?? 0), 0);
+  const students = studentsQuery.data ?? [];
+  const lowBalance = students.filter((student) => student.remainingSessions <= 3);
+
+  const printFinance = () => {
+    if (!report) return onNotify("Data laporan keuangan belum tersedia.");
     const rows = report.entries.map((entry) => `<tr><td>${escapeHtml(entry.entryNumber)}</td><td>${escapeHtml(entry.description)}</td><td>${new Intl.DateTimeFormat("id-ID").format(new Date(entry.entryDate))}</td></tr>`).join("") || `<tr><td colspan="3">Belum ada jurnal untuk periode ini.</td></tr>`;
-    const printed = openPrintDocument(`Laporan Keuangan ${period}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Laporan keuangan bulanan · jurnal posted</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>PERIODE</strong><br>${escapeHtml(period)}</div></div><h1>Laporan Keuangan Bulanan</h1><div class="box"><strong>Periode laporan: ${escapeHtml(period)}</strong><br><span class="muted">Ringkasan transaksi yang sudah diposting pada jurnal umum.</span></div><h2>Ringkasan</h2><table><tbody><tr><td>Pendapatan</td><td>${money(report.revenue)}</td></tr><tr><td>Beban</td><td>${money(report.expense)}</td></tr><tr class="total"><td>Laba / (rugi) bersih</td><td>${money(report.netIncome)}</td></tr><tr><td>Total aset</td><td>${money(report.assets)}</td></tr><tr><td>Total liabilitas</td><td>${money(report.liabilities)}</td></tr></tbody></table><h2>Jurnal periode berjalan</h2><table><thead><tr><th>No. jurnal</th><th>Uraian</th><th>Tanggal</th></tr></thead><tbody>${rows}</tbody></table><div class="footer">Laporan internal KIDDLES BSD. Periksa kelengkapan transaksi sebelum digunakan sebagai dasar pelaporan resmi.</div>`);
+    const printed = openPrintDocument(`Laporan Keuangan ${period}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Laporan keuangan bulanan · jurnal posted</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>PERIODE</strong><br>${escapeHtml(periodLabel)}</div></div><h1>Laporan Keuangan Bulanan</h1><div class="box"><strong>Periode laporan: ${escapeHtml(periodLabel)}</strong><br><span class="muted">Ringkasan transaksi yang sudah diposting pada jurnal umum.</span></div><h2>Ringkasan</h2><table><tbody><tr><td>Pendapatan</td><td>${money(report.revenue)}</td></tr><tr><td>Beban</td><td>${money(report.expense)}</td></tr><tr class="total"><td>Laba / (rugi) bersih</td><td>${money(report.netIncome)}</td></tr><tr><td>Total aset</td><td>${money(report.assets)}</td></tr><tr><td>Total liabilitas</td><td>${money(report.liabilities)}</td></tr></tbody></table><h2>Jurnal periode berjalan</h2><table><thead><tr><th>No. jurnal</th><th>Uraian</th><th>Tanggal</th></tr></thead><tbody>${rows}</tbody></table><div class="footer">Laporan internal KIDDLES BSD. Periksa kelengkapan transaksi sebelum digunakan sebagai dasar pelaporan resmi.</div>`);
     if (!printed) onNotify("Popup diblokir browser. Izinkan popup untuk menyimpan laporan sebagai PDF.");
+    else onNotify("Laporan keuangan dibuka — pilih Save as PDF di dialog cetak.");
   };
-  return <div className="page-stack"><SectionHeader eyebrow="Owner report" title="Laporan keuangan bulanan" description="Pendapatan, beban, laba-rugi, aset, liabilitas, dan jurnal yang sudah diposting." action="Simpan PDF" onAction={printReport} /><section className="panel report-toolbar"><label><span>Periode laporan</span><input type="month" value={period} onChange={(event) => setPeriod(event.target.value)} /></label><span className="report-note"><ShieldCheck size={15} /> Angka berasal dari jurnal berstatus posted.</span></section><div className="accounting-kpis"><div className="panel accounting-kpi"><span>Pendapatan</span><strong>{money(report?.revenue ?? 0)}</strong><small>Jurnal pendapatan periode ini</small></div><div className="panel accounting-kpi"><span>Total beban</span><strong>{money(report?.expense ?? 0)}</strong><small>Jurnal beban periode ini</small></div><div className="panel accounting-kpi"><span>Laba / (rugi) bersih</span><strong>{money(report?.netIncome ?? 0)}</strong><small>Pendapatan dikurangi beban</small></div></div><div className="report-summary-grid"><section className="panel"><SectionHeader eyebrow="Neraca ringkas" title="Posisi keuangan" description="Saldo bersih berdasarkan jurnal periode." /><div className="report-stat-list"><div><span>Total aset</span><strong>{money(report?.assets ?? 0)}</strong></div><div><span>Total liabilitas</span><strong>{money(report?.liabilities ?? 0)}</strong></div><div><span>Jumlah jurnal</span><strong>{report?.entries.length ?? 0}</strong></div></div></section><section className="panel"><SectionHeader eyebrow="Status dokumen" title="Siap ditinjau" description="Gunakan Simpan PDF untuk membuka dokumen siap cetak." /><div className="mini-insight"><Check size={14} />PDF berisi ringkasan laba-rugi, posisi aset/liabilitas, dan daftar jurnal.</div><div className="mini-insight mini-insight--warning"><AlertTriangle size={14} />Bukan pengganti SPT atau opini akuntan. Pastikan invoice, pembayaran, payroll, dan procurement sudah dicatat.</div></section></div><section className="panel table-panel"><SectionHeader eyebrow="Jurnal periode" title="Transaksi yang masuk laporan" description="Detail jurnal pembentuk angka laporan." /><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>No. jurnal</th><th>Tanggal</th><th>Uraian</th><th>Status</th></tr></thead><tbody>{(report?.entries ?? []).map((entry) => <tr key={entry.id}><td><strong className="invoice-id">{entry.entryNumber}</strong></td><td>{new Intl.DateTimeFormat("id-ID").format(new Date(entry.entryDate))}</td><td>{entry.description}</td><td><StatusPill tone="lime">Posted</StatusPill></td></tr>)}{!(report?.entries.length) && <tr><td colSpan={4}><div className="empty-table-state">Belum ada jurnal pada periode ini.</div></td></tr>}</tbody></table></div></section></div>;
+
+  const printTax = () => {
+    if (!taxReport) return onNotify("Data laporan pajak belum tersedia.");
+    const rows = taxReport.byType.map((row) => `<tr><td>${escapeHtml(row.taxType)}</td><td>${money(row.taxBase)}</td><td>${money(row.taxAmount)}</td><td>${new Intl.DateTimeFormat("id-ID").format(new Date(row.dueDate))}</td></tr>`).join("") || `<tr><td colspan="4">Belum ada transaksi pajak untuk masa ini.</td></tr>`;
+    const printed = openPrintDocument(`Laporan Pajak ${period}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Laporan pajak internal · ${escapeHtml(taxReport.profile?.taxpayerName ?? "Profil belum diisi")}</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>MASA PAJAK</strong><br>${escapeHtml(periodLabel)}</div></div><h1>Laporan Pajak Masa</h1><div class="box"><strong>Status profil: ${taxReport.profile ? "Tersimpan" : "Belum diisi"}</strong><br><span class="muted">Dokumen kerja untuk rekonsiliasi sebelum pelaporan resmi DJP.</span></div><h2>Rekap per jenis pajak</h2><table><thead><tr><th>Jenis pajak</th><th>Dasar</th><th>Pajak</th><th>Jatuh tempo acuan</th></tr></thead><tbody>${rows}</tbody></table><div class="box"><strong>Total pajak tercatat: ${money(taxReport.totalTax)}</strong></div><div class="footer">Laporan kerja internal. Tarif dan kewajiban pelaporan wajib diverifikasi sebelum dilaporkan ke DJP.</div>`);
+    if (!printed) onNotify("Popup diblokir browser. Izinkan popup untuk menyimpan laporan pajak sebagai PDF.");
+    else onNotify("Laporan pajak dibuka — pilih Save as PDF di dialog cetak.");
+  };
+
+  const printBilling = () => {
+    const rows = invoicesInPeriod.map((invoice) => `<tr><td>${escapeHtml(invoice.invoiceNumber)}</td><td>${escapeHtml(invoice.student?.fullName ?? `Murid #${invoice.studentId}`)}</td><td>${money(invoice.total)}</td><td>${escapeHtml(invoice.status)}</td></tr>`).join("") || `<tr><td colspan="4">Tidak ada invoice jatuh tempo pada periode ini.</td></tr>`;
+    const printed = openPrintDocument(`Laporan Invoice ${period}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Laporan invoice & penagihan bulanan</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>PERIODE</strong><br>${escapeHtml(periodLabel)}</div></div><h1>Laporan Invoice Bulanan</h1><div class="box"><strong>Ringkasan penagihan ${escapeHtml(periodLabel)}</strong><br><span class="muted">${invoicesInPeriod.length} invoice · ${paidInvoices.length} lunas · ${openInvoices.length} belum lunas</span></div><h2>Ringkasan nominal</h2><table><tbody><tr><td>Total tagihan periode</td><td>${money(invoiceTotal)}</td></tr><tr><td>Sudah dibayar</td><td>${money(paidTotal)}</td></tr><tr class="total"><td>Outstanding</td><td>${money(invoiceTotal - paidTotal)}</td></tr></tbody></table><h2>Daftar invoice</h2><table><thead><tr><th>No. invoice</th><th>Murid</th><th>Nominal</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table><div class="footer">Laporan internal penagihan KIDDLES BSD untuk periode ${escapeHtml(periodLabel)}.</div>`);
+    if (!printed) onNotify("Popup diblokir browser. Izinkan popup untuk menyimpan laporan invoice sebagai PDF.");
+    else onNotify("Laporan invoice dibuka — pilih Save as PDF di dialog cetak.");
+  };
+
+  const printStudents = () => {
+    const rows = students.map((student) => `<tr><td>${escapeHtml(student.fullName)}</td><td>${escapeHtml(student.program)}</td><td>${student.remainingSessions}</td><td>${escapeHtml(student.status)}</td></tr>`).join("") || `<tr><td colspan="4">Belum ada data murid.</td></tr>`;
+    const printed = openPrintDocument(`Laporan Murid ${period}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Laporan saldo sesi & status murid</div><div class="muted">West Village Business Park 2, D-8 · Kabupaten Tangerang</div></div><div class="meta"><strong>SNAPSHOT</strong><br>${escapeHtml(periodLabel)}</div></div><h1>Laporan Murid Bulanan</h1><div class="box"><strong>Total murid: ${students.length}</strong><br><span class="muted">${lowBalance.length} murid dengan sisa sesi ≤ 3 · siap follow-up perpanjangan.</span></div><h2>Daftar murid</h2><table><thead><tr><th>Nama</th><th>Program</th><th>Sisa sesi</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table><div class="footer">Snapshot operasional murid KIDDLES BSD per ${escapeHtml(periodLabel)}.</div>`);
+    if (!printed) onNotify("Popup diblokir browser. Izinkan popup untuk menyimpan laporan murid sebagai PDF.");
+    else onNotify("Laporan murid dibuka — pilih Save as PDF di dialog cetak.");
+  };
+
+  const downloadAll = () => {
+    printFinance();
+    window.setTimeout(() => printTax(), 350);
+    window.setTimeout(() => printBilling(), 700);
+    window.setTimeout(() => printStudents(), 1050);
+    window.setTimeout(() => {
+      if (!printDummyBpjsReport(periodLabel)) onNotify("Popup BPJS diblokir.");
+    }, 1400);
+    window.setTimeout(() => {
+      if (!printDummyPph21Report(periodLabel)) onNotify("Popup PPh 21 diblokir.");
+    }, 1750);
+    window.setTimeout(() => {
+      printPayroll("Kak Sari Wijaya", periodLabel, 9500000, 142500, 380000);
+    }, 2100);
+    onNotify("Membuka laporan PDF (termasuk slip/BPJS/PPh dummy standar). Izinkan popup browser.");
+  };
+
+  const exportExcelPack = () => {
+    const invoiceRows = invoicesInPeriod.map((invoice) => ({
+      invoiceNumber: invoice.invoiceNumber,
+      studentName: invoice.student?.fullName ?? `Murid #${invoice.studentId}`,
+      total: invoice.total ?? 0,
+      paidAmount: invoice.status === "paid" ? invoice.total ?? 0 : 0,
+      status: invoice.status,
+      dueDate: invoice.dueDate,
+    }));
+    exportMonthlyAccountingPack({
+      report: report
+        ? {
+            period,
+            revenue: report.revenue,
+            expense: report.expense,
+            netIncome: report.netIncome,
+            assets: report.assets,
+            liabilities: report.liabilities,
+            entries: report.entries,
+          }
+        : { period, revenue: 0, expense: 0, netIncome: 0, assets: 0, liabilities: 0 },
+      invoices: invoiceRows,
+      taxByType: (taxReport?.byType ?? []).map((row) => ({
+        taxType: row.taxType,
+        taxBase: row.taxBase,
+        taxAmount: row.taxAmount,
+        dueDate: row.dueDate,
+      })),
+    });
+    onNotify("Export Excel (CSV) diunduh. Buka di Excel / Google Sheets. Beberapa file jika ada jurnal, invoice, dan pajak.");
+  };
+
+  const packs = [
+    { key: "finance", title: "Laporan keuangan", detail: "Pendapatan, beban, laba-rugi, aset, liabilitas, dan jurnal posted", action: printFinance, tone: "lime" as Tone, meta: report ? money(report.netIncome) : "—" },
+    { key: "tax", title: "Laporan pajak masa", detail: "Rekap PPh/PPN tercatat per jenis untuk rekonsiliasi DJP", action: printTax, tone: "orange" as Tone, meta: taxReport ? money(taxReport.totalTax) : "—" },
+    { key: "billing", title: "Laporan invoice & penagihan", detail: "Tagihan jatuh tempo, pelunasan, dan outstanding periode", action: printBilling, tone: "blue" as Tone, meta: money(invoiceTotal) },
+    { key: "students", title: "Laporan murid & sisa sesi", detail: "Snapshot murid aktif dan paket hampir habis", action: printStudents, tone: "pink" as Tone, meta: `${students.length} murid` },
+    { key: "slip", title: "Slip gaji standar (dummy)", detail: "Layout PP 36/2021 + BPJS + PPh 21 TER — data contoh Kak Sari", action: () => { if (!printPayroll("Kak Sari Wijaya", periodLabel, 9500000, 142500, 380000)) onNotify("Popup diblokir."); else onNotify("Slip gaji standar dibuka."); }, tone: "lime" as Tone, meta: "Dummy" },
+    { key: "bpjs", title: "Laporan BPJS standar (dummy)", detail: "Rekonsiliasi iuran ER/EE + checklist setor", action: () => { if (!printDummyBpjsReport(periodLabel)) onNotify("Popup diblokir."); else onNotify("Laporan BPJS dibuka."); }, tone: "blue" as Tone, meta: "Dummy" },
+    { key: "pph21std", title: "Rekap PPh 21 TER (dummy)", detail: "Rekap masa pajak metode TER — bukan e-Bupot", action: () => { if (!printDummyPph21Report(periodLabel)) onNotify("Popup diblokir."); else onNotify("Rekap PPh 21 dibuka."); }, tone: "orange" as Tone, meta: "Dummy" },
+  ];
+
+  return (
+    <div className="page-stack">
+      <SectionHeader eyebrow="Owner report" title="Laporan bulanan" description="Unduh PDF untuk setiap jenis laporan, atau unduh semua sekaligus untuk periode yang dipilih." action="Unduh semua PDF" onAction={downloadAll} />
+      <section className="panel report-toolbar">
+        <label>
+          <span>Periode laporan</span>
+          <input type="month" value={period} onChange={(event) => setPeriod(event.target.value)} />
+        </label>
+        <span className="report-note"><ShieldCheck size={15} /> Angka keuangan dari jurnal posted · pajak dari transaksi tercatat.</span>
+        <button className="button button--dark" type="button" onClick={downloadAll}><Download size={15} /> Unduh semua PDF</button>
+        <button className="button button--outline" type="button" onClick={exportExcelPack}><Download size={15} /> Export Excel</button>
+      </section>
+      <div className="accounting-kpis">
+        <div className="panel accounting-kpi"><span>Pendapatan</span><strong>{money(report?.revenue ?? 0)}</strong><small>Jurnal pendapatan periode</small></div>
+        <div className="panel accounting-kpi"><span>Total beban</span><strong>{money(report?.expense ?? 0)}</strong><small>Jurnal beban periode</small></div>
+        <div className="panel accounting-kpi"><span>Laba / (rugi)</span><strong>{money(report?.netIncome ?? 0)}</strong><small>Pendapatan − beban</small></div>
+        <div className="panel accounting-kpi"><span>Outstanding invoice</span><strong>{money(invoiceTotal - paidTotal)}</strong><small>{openInvoices.length} belum lunas</small></div>
+      </div>
+      <section className="panel">
+        <SectionHeader eyebrow="Paket unduhan" title="PDF per jenis laporan" description={`Periode ${periodLabel}. Setiap tombol membuka dokumen siap cetak / Save as PDF.`} />
+        <div className="report-download-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 14 }}>
+          {packs.map((pack) => (
+            <div key={pack.key} className="panel" style={{ margin: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+              <StatusPill tone={pack.tone}>{pack.key}</StatusPill>
+              <strong>{pack.title}</strong>
+              <span className="muted" style={{ color: "#68717b", fontSize: 13 }}>{pack.detail}</span>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", gap: 8 }}>
+                <strong>{pack.meta}</strong>
+                <button className="button button--outline" type="button" onClick={pack.action}><Download size={14} /> Unduh PDF</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+      <div className="report-summary-grid">
+        <section className="panel">
+          <SectionHeader eyebrow="Neraca ringkas" title="Posisi keuangan" description="Saldo dari jurnal periode." />
+          <div className="report-stat-list">
+            <div><span>Total aset</span><strong>{money(report?.assets ?? 0)}</strong></div>
+            <div><span>Total liabilitas</span><strong>{money(report?.liabilities ?? 0)}</strong></div>
+            <div><span>Jumlah jurnal</span><strong>{report?.entries.length ?? 0}</strong></div>
+          </div>
+        </section>
+        <section className="panel">
+          <SectionHeader eyebrow="Status dokumen" title="Siap diunduh" description="Gunakan tombol Unduh PDF pada setiap kartu laporan." />
+          <div className="mini-insight"><Check size={14} />4 jenis laporan: keuangan, pajak, invoice, murid.</div>
+          <div className="mini-insight"><Download size={14} />Unduh semua membuka 4 jendela cetak berurutan.</div>
+          <div className="mini-insight"><Download size={14} />Export Excel mengunduh CSV (dashboard, jurnal, invoice, pajak) siap dibuka di Excel.</div>
+          <div className="mini-insight mini-insight--warning"><AlertTriangle size={14} />Bukan pengganti SPT atau opini akuntan resmi.</div>
+        </section>
+      </div>
+    </div>
+  );
 }
 
 function TaxPage({ onNotify }: { onNotify: (message: string) => void }) {
@@ -788,6 +1007,59 @@ function SettingsPage({ onNotify, onClearDemo, canManageAccounts }: { onNotify: 
 
 function DemoEmptyState({ onRestore }: { onRestore: () => void }) {
   return <section className="panel demo-empty-state"><div className="demo-empty-icon"><Sparkles size={22} /></div><span className="eyebrow">Workspace bersih</span><h2>Data contoh sudah disembunyikan</h2><p>Gunakan Pengaturan untuk menampilkan kembali data demo atau mulai memasukkan data operasional KIDDLES BSD Anda sendiri.</p><button className="button button--dark" onClick={onRestore}><Sparkles size={15} /> Tampilkan data contoh</button></section>;
+}
+
+function StudentModal({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  const utils = trpc.useUtils();
+  const create = trpc.domain.students.create.useMutation({
+    onSuccess: async (res) => { await utils.domain.students.list.invalidate(); onSaved(`Murid tersimpan (${res.studentNo}).`); },
+    onError: (e) => onSaved(e.message),
+  });
+  const [form, setForm] = useState({ fullName: "", guardianName: "", guardianPhone: "", program: "Primary", remainingSessions: "8" });
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    create.mutate({
+      fullName: form.fullName,
+      guardianName: form.guardianName,
+      guardianPhone: form.guardianPhone || undefined,
+      program: form.program,
+      remainingSessions: Number(form.remainingSessions) || 0,
+    });
+  };
+  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><div className="modal-card" role="dialog" onMouseDown={(ev) => ev.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">Murid</span><h2>Tambah murid</h2></div><button className="icon-button icon-button--large" onClick={onClose}><X size={19} /></button></div><form className="form-grid" onSubmit={submit}><label><span>Nama murid</span><input required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></label><label><span>Nama wali</span><input required value={form.guardianName} onChange={(e) => setForm({ ...form, guardianName: e.target.value })} /></label><label><span>WhatsApp wali</span><input value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} /></label><label><span>Program</span><select value={form.program} onChange={(e) => setForm({ ...form, program: e.target.value })}><option>Primary</option><option>Kinder</option><option>Conversation</option></select></label><label><span>Sisa sesi</span><input type="number" min={0} value={form.remainingSessions} onChange={(e) => setForm({ ...form, remainingSessions: e.target.value })} /></label><div className="modal-foot form-grid__wide"><button type="button" className="button button--outline" onClick={onClose}>Batal</button><button type="submit" className="button button--dark" disabled={create.isPending}>Simpan</button></div></form></div></div>;
+}
+
+function ClassSessionModal({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  const utils = trpc.useUtils();
+  const createSession = trpc.domain.schedule.create.useMutation({
+    onSuccess: async () => { await utils.domain.schedule.upcoming.invalidate(); onSaved("Sesi kelas berhasil disimpan."); },
+    onError: (e) => onSaved(e.message || "Sesi belum tersimpan."),
+  });
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const localInput = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const startDefault = new Date(now.getTime() - 10 * 60 * 1000);
+  const endDefault = new Date(now.getTime() + 90 * 60 * 1000);
+  const [form, setForm] = useState({
+    className: "Primary A",
+    program: "Primary",
+    room: "Ruang 01",
+    startsAt: localInput(startDefault),
+    endsAt: localInput(endDefault),
+    activateQr: true,
+  });
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    createSession.mutate({
+      className: form.className,
+      program: form.program,
+      room: form.room || undefined,
+      startsAt: new Date(form.startsAt),
+      endsAt: new Date(form.endsAt),
+      activateQr: form.activateQr,
+    });
+  };
+  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><div className="modal-card" role="dialog" onMouseDown={(e) => e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">Jadwal</span><h2>Buat sesi kelas</h2></div><button className="icon-button icon-button--large" onClick={onClose} aria-label="Tutup"><X size={19} /></button></div><form className="form-grid" onSubmit={submit}><label><span>Nama kelas</span><input required value={form.className} onChange={(e) => setForm({ ...form, className: e.target.value })} /></label><label><span>Program</span><select value={form.program} onChange={(e) => setForm({ ...form, program: e.target.value })}><option>Primary</option><option>Kinder</option><option>Conversation</option></select></label><label><span>Ruang</span><input value={form.room} onChange={(e) => setForm({ ...form, room: e.target.value })} /></label><label><span>Mulai</span><input type="datetime-local" required value={form.startsAt} onChange={(e) => setForm({ ...form, startsAt: e.target.value })} /></label><label><span>Selesai</span><input type="datetime-local" required value={form.endsAt} onChange={(e) => setForm({ ...form, endsAt: e.target.value })} /></label><label className="form-grid__wide"><span><input type="checkbox" checked={form.activateQr} onChange={(e) => setForm({ ...form, activateQr: e.target.checked })} /> Aktifkan QR segera (untuk uji absensi)</span></label><div className="modal-foot form-grid__wide"><button type="button" className="button button--outline" onClick={onClose}>Batal</button><button type="submit" className="button button--dark" disabled={createSession.isPending}><Check size={16} /> {createSession.isPending ? "Menyimpan..." : "Simpan sesi"}</button></div></form></div></div>;
 }
 
 function LeadModal({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
@@ -846,13 +1118,21 @@ function OperationalHome() {
   const [toast, setToast] = useState<string | null>(null);
   const [demoVisible, setDemoVisible] = useState(true);
   const { user, loading: authLoading } = useAuth();
+  // Mode no-login: pakai user guest admin bila belum login
+  const effectiveUser = user ?? {
+    id: 0,
+    openId: "guest:no-login",
+    name: "Admin KIDDLES (No Login)",
+    email: "sanfinance2013@gmail.com",
+    role: "admin" as const,
+  };
 
   useEffect(() => {
     setActivePage(pageFromPath(location));
   }, [location]);
 
   const pageTitle = useMemo(() => navSections.flatMap((section) => section.items).find((item) => item.key === activePage)?.label ?? "Dashboard", [activePage]);
-  const role = user?.role === "admin" ? "Admin" : user?.role === "teacher" ? "Guru" : user?.role === "parent" ? "Murid/Orang Tua" : user?.role === "owner" ? "Owner" : "Murid/Orang Tua";
+  const role = effectiveUser.role === "admin" ? "Admin" : effectiveUser.role === "teacher" ? "Guru" : effectiveUser.role === "parent" ? "Murid/Orang Tua" : effectiveUser.role === "owner" ? "Owner" : "Murid/Orang Tua";
   const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(null), 3200);
@@ -872,16 +1152,18 @@ function OperationalHome() {
     notify("Data contoh sudah disembunyikan dari workspace ini.");
   };
 
-  if (authLoading) return <LoginGate loading />;
-  if (!user) return <LoginGate />;
+  // NO-LOGIN MODE: jangan tunggu auth & jangan tampilkan LoginGate
+  // (set ALLOW_NO_LOGIN=0 + kembalikan gate ini bila ingin login wajib lagi)
+  if (false && authLoading) return <LoginGate loading />;
+  if (false && !user) return <LoginGate />;
 
   return <div className={`app-shell ${activePage === "dashboard" ? "app-shell--home" : ""}`}>
     <main className="main-shell">
-      <header className="topbar"><div className="topbar-left"><button className="icon-button home-nav-button" onClick={() => navigate("dashboard")} aria-label="Kembali ke menu ikon"><House size={19} /></button><div className="breadcrumb"><span>KIDDLES BSD</span><ChevronRight size={14} /><strong>{pageTitle}</strong></div></div><div className="topbar-actions"><label className="global-search"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Cari murid, invoice, lead..." /><kbd>⌘ K</kbd></label><button className="icon-button notification-button" onClick={() => notify("Tidak ada notifikasi baru.")} aria-label="Notifikasi"><Bell size={18} /><i /></button><div className="role-select"><strong>{role}</strong><ChevronDown size={14} /></div><Avatar initials={(user.name ?? "KIDDLES").split(" ").map((part) => part[0]).join("").slice(0, 2)} tone="pink" /></div></header>
-      <div className="page-content"><div className="content-heading-mobile"><span className="eyebrow">Workspace KIDDLES BSD</span><h1>{pageTitle}</h1></div>{!demoVisible && <div className="demo-hidden-banner"><Sparkles size={16} /><span>Data contoh sedang disembunyikan. Anda dapat mengaktifkannya kembali di Pengaturan.</span><button onClick={() => { setDemoVisible(true); notify("Data contoh ditampilkan kembali."); }}>Tampilkan kembali</button></div>}{!demoVisible && activePage !== "settings" ? <DemoEmptyState onRestore={() => { setDemoVisible(true); notify("Data contoh ditampilkan kembali."); }} /> : <>{activePage === "dashboard" && <HomeIconBase role={role} userName={user.name ?? "Pengguna KIDDLES"} onNavigate={navigate} onNotify={notify} onRoleChange={() => notify("Role ditentukan oleh akun login dan tidak dapat diganti dari mode demo.")} />}{activePage === "tasks" && <TasksPage role={role} onNavigate={navigate} onNotify={notify} />} {activePage === "crm" && <CrmPage onAction={openAction} onNotify={notify} query={query} />}{activePage === "schedule" && <SchedulePage onAction={openAction} />}{activePage === "attendance" && <AttendancePage onNotify={notify} />}{activePage === "scan" && <ScanQrPage onNotify={notify} />}{activePage === "students" && <StudentsPage onAction={openAction} query={query} />}{activePage === "billing" && <BillingPage onAction={openAction} onNotify={notify} query={query} />}{activePage === "procurement" && <ProcurementPage onNotify={notify} />}{activePage === "finance" && <FinancePage onAction={openAction} onNotify={notify} />}{activePage === "reports" && <MonthlyReportsPage onNotify={notify} />}{activePage === "tax" && <TaxPage onNotify={notify} />}{activePage === "portal" && <PortalPage onNotify={notify} />}{activePage === "settings" && <SettingsPage onNotify={notify} onClearDemo={clearDemo} canManageAccounts={role === "Admin" || role === "Owner"} />}</>}</div>
+      <header className="topbar"><div className="topbar-left"><button className="icon-button home-nav-button" onClick={() => navigate("dashboard")} aria-label="Kembali ke menu ikon"><House size={19} /></button><div className="breadcrumb"><span>KIDDLES BSD</span><ChevronRight size={14} /><strong>{pageTitle}</strong></div></div><div className="topbar-actions"><label className="global-search"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Cari murid, invoice, lead..." /><kbd>⌘ K</kbd></label><button className="icon-button notification-button" onClick={() => notify("Tidak ada notifikasi baru.")} aria-label="Notifikasi"><Bell size={18} /><i /></button><div className="role-select"><strong>{role}</strong><ChevronDown size={14} /></div><Avatar initials={(effectiveUser.name ?? "KIDDLES").split(" ").map((part) => part[0]).join("").slice(0, 2)} tone="pink" /></div></header>
+      <div className="page-content"><div className="content-heading-mobile"><span className="eyebrow">Workspace KIDDLES BSD</span><h1>{pageTitle}</h1></div>{!demoVisible && <div className="demo-hidden-banner"><Sparkles size={16} /><span>Data contoh sedang disembunyikan. Anda dapat mengaktifkannya kembali di Pengaturan.</span><button onClick={() => { setDemoVisible(true); notify("Data contoh ditampilkan kembali."); }}>Tampilkan kembali</button></div>}{!demoVisible && activePage !== "settings" ? <DemoEmptyState onRestore={() => { setDemoVisible(true); notify("Data contoh ditampilkan kembali."); }} /> : <>{activePage === "dashboard" && <HomeIconBase role={role} userName={effectiveUser.name ?? "Pengguna KIDDLES"} onNavigate={navigate} onNotify={notify} onRoleChange={() => notify("Role ditentukan oleh akun login dan tidak dapat diganti dari mode demo.")} />}{activePage === "tasks" && <TasksPage role={role} onNavigate={navigate} onNotify={notify} />} {activePage === "crm" && <CrmPage onAction={openAction} onNotify={notify} query={query} />}{activePage === "schedule" && <SchedulePage onAction={openAction} onNotify={notify} />}{activePage === "attendance" && <AttendancePage onNotify={notify} />}{activePage === "scan" && <ScanQrPage onNotify={notify} />}{activePage === "staffAttendance" && <StaffAttendancePage onNotify={notify} />}{activePage === "students" && <StudentsPage onAction={openAction} onNotify={notify} query={query} />}{activePage === "billing" && <BillingPage onAction={openAction} onNotify={notify} query={query} />}{activePage === "procurement" && <ProcurementPage onNotify={notify} />}{activePage === "finance" && <FinancePage onAction={openAction} onNotify={notify} />}{activePage === "cashflow" && <CashflowTrackingPage onNotify={notify} />}{activePage === "reports" && <MonthlyReportsPage onNotify={notify} />}{activePage === "tax" && <TaxPage onNotify={notify} />}{activePage === "portal" && <PortalPage onNotify={notify} />}{activePage === "settings" && <SettingsPage onNotify={notify} onClearDemo={clearDemo} canManageAccounts={role === "Admin" || role === "Owner"} />}</>}</div>
     </main>
     {toast && <div className="toast"><span className="toast-check"><Check size={14} /></span><span>{toast}</span><button onClick={() => setToast(null)} aria-label="Tutup pesan"><X size={15} /></button></div>}
-    {modal === "lead" ? <LeadModal onClose={() => setModal(null)} onSaved={handleSave} /> : modal === "invoice" ? <InvoiceModal onClose={() => setModal(null)} onSaved={handleSave} /> : modal && <Modal kind={modal} onClose={() => setModal(null)} onSave={handleSave} />}
+    {modal === "lead" ? <LeadModal onClose={() => setModal(null)} onSaved={handleSave} /> : modal === "invoice" ? <InvoiceModal onClose={() => setModal(null)} onSaved={handleSave} /> : modal === "class" ? <ClassSessionModal onClose={() => setModal(null)} onSaved={handleSave} /> : modal === "student" ? <StudentModal onClose={() => setModal(null)} onSaved={handleSave} /> : modal && <Modal kind={modal} onClose={() => setModal(null)} onSave={handleSave} />}
     <AdminAssistant role={role} page={pageTitle} />
   </div>;
 }

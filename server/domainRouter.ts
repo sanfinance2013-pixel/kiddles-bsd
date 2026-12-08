@@ -20,6 +20,8 @@ import {
   taxReports,
   taxTransactions,
   teacherPayouts,
+  officeLocations,
+  staffAttendance,
 } from "../drizzle/schema";
 import { managerProcedure, protectedProcedure, router, staffProcedure } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
@@ -28,6 +30,28 @@ import { storagePut } from "./storage";
 
 const unavailable = () => new TRPCError({ code: "PRECONDITION_FAILED", message: "Database belum tersedia pada environment ini." });
 const staffId = z.number().int().positive();
+
+/** Jarak haversine dalam meter */
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number) {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+/** Default kantor KIDDLES BSD (West Village) — diganti via officeLocations */
+const DEFAULT_OFFICE = {
+  name: "KIDDLES BSD — West Village",
+  address: "West Village Business Park 2, D-8, Kabupaten Tangerang",
+  latitude: "-6.3018",
+  longitude: "106.6537",
+  /** Radius praktis agar GPS ponsel bisa check-in; titik tetap ditentukan admin */
+  radiusMeters: 50,
+};
 const hashQrToken = (token: string) => createHash("sha256").update(token).digest("hex");
 const newQrToken = () => `KBSQR.${randomBytes(24).toString("base64url")}`;
 const isWithinSessionWindow = (session: { startsAt: Date; endsAt: Date }, now = new Date()) => now >= session.startsAt && now <= session.endsAt;
@@ -131,26 +155,121 @@ export const domainRouter = router({
   assistant: router({
     chat: protectedProcedure
       .input(z.object({
-        page: z.string().trim().max(80).default("Dashboard"),
-        messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().trim().min(1).max(4000) })).min(1).max(12),
+        page: z.string().trim().max(120).optional(),
+        messages: z.array(z.object({
+          role: z.enum(["user", "assistant"]),
+          content: z.string().max(4000),
+        })).min(1).max(12),
       }))
       .mutation(async ({ input, ctx }) => {
-        const response = await invokeLLM({
-          model: "gpt-5-mini",
-          maxTokens: 800,
-          messages: [
-            {
-              role: "system",
-              content: `Kamu adalah "Kak KIDDLES", customer support yang sabar untuk sistem operasional KIDDLES BSD. Kamu membantu pengguna dengan role ${ctx.user.role} di halaman ${input.page}. Gunakan bahasa Indonesia yang sopan, hangat, sabar, dan sangat mudah dimengerti. Jawaban singkat namun jelas, gunakan poin atau langkah bernomor bila membantu. Jelaskan istilah teknis dengan bahasa biasa. Sesuaikan jawaban: Owner membutuhkan ringkasan bisnis dan kontrol; Admin membutuhkan langkah operasional; Guru membutuhkan jadwal, absensi, dan kelas; Murid/Orang Tua membutuhkan jadwal, sisa sesi, invoice, dan pembayaran. Untuk akuntansi, jelaskan alur: procurement dicatat dengan pemasok, kategori, akun debit, metode pembayaran, subtotal dan pajak; setelah disimpan sistem mem-posting jurnal berpasangan debit-kredit, lalu saldo masuk buku besar dan laporan bulanan. Untuk laporan, arahkan ke menu Laporan bulanan, pilih periode, periksa jurnal berstatus posted, lalu pilih Simpan PDF; dokumen tersebut adalah laporan internal siap cetak, bukan SPT atau opini akuntan. Bedakan data live dari data contoh: jangan menyebut angka payroll, pengeluaran, omzet, atau laporan sebagai angka nyata jika belum berasal dari query database. Jangan mengarang angka, data murid, status pembayaran, aturan pajak, atau jadwal yang tidak diberikan. Jika pertanyaan memerlukan akses data langsung atau tindakan yang belum tersedia, katakan dengan jujur dan arahkan menu yang tepat. Jangan meminta password, token, nomor kartu, atau data sensitif. Untuk pembayaran, absensi, procurement, akuntansi, pajak, atau data murid, ingatkan pengguna untuk memeriksa detail sebelum menyimpan perubahan. Jangan mengaku sebagai manusia atau menjanjikan tindakan otomatis yang belum dilakukan.`,
-            },
-            ...input.messages.map((message) => ({ role: message.role, content: message.content })),
-          ],
-        });
-        const content = response.choices[0]?.message?.content;
-        if (!content || typeof content !== "string") throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Asisten belum memberikan jawaban. Silakan coba lagi." });
-        return { content };
+        const page = (input.page || "Dashboard").slice(0, 120);
+        const role = ctx.user?.role ?? "user";
+        // Bersihkan pesan: trim, buang kosong, batasi panjang
+        const cleaned = input.messages
+          .map((m) => ({ role: m.role, content: (m.content || "").trim().slice(0, 4000) }))
+          .filter((m) => m.content.length > 0)
+          .slice(-12);
+        if (cleaned.length === 0) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Pesan kosong. Ketik pertanyaan Anda." });
+        }
+        const lastUser = [...cleaned].reverse().find((m) => m.role === "user")?.content ?? "";
+
+        const systemPrompt =
+          `Kamu adalah "Kak KIDDLES", customer support sabar untuk sistem operasional KIDDLES BSD. ` +
+          `Bantu pengguna role ${role} di halaman ${page}. Bahasa Indonesia, sopan, singkat, jelas. ` +
+          `Sesuaikan: admin/owner=operasional & laporan; teacher=jadwal & absensi; parent=sesi, invoice, bayar. ` +
+          `Jangan mengarang angka/data murid/status bayar. Arahkan ke menu yang tepat. ` +
+          `Jangan minta password, token, atau data sensitif. Jangan mengaku manusia.`;
+
+        // Jawaban cadangan lokal (jika LLM/API gagal atau model ditolak)
+        const fallbackReply = (q: string) => {
+          const t = q.toLowerCase();
+          if (/scan|qr|absen/.test(t)) {
+            return (
+              "Untuk absensi QR:\n" +
+              "1. Admin/guru buka menu **Scan QR**.\n" +
+              "2. Pastikan sesi kelas sudah aktif (QR status aktif & dalam jam kelas).\n" +
+              "3. Nyalakan kamera atau ketik kode manual.\n" +
+              "4. Satu murid hanya tercatat sekali per sesi.\n\n" +
+              "Jika gagal: cek izin kamera, sesi belum dibuka, atau token QR belum di-issue untuk murid."
+            );
+          }
+          if (/verifikasi|bukti|pembayaran|bayar/.test(t)) {
+            return (
+              "Verifikasi pembayaran:\n" +
+              "1. Buka **Billing / Invoice**.\n" +
+              "2. Di bagian bukti pembayaran, tinjau unggahan murid/ortu.\n" +
+              "3. **Setujui** jika nominal cocok, atau **Tolak** dengan catatan.\n" +
+              "4. Setelah disetujui, status invoice dapat berubah sesuai pelunasan.\n\n" +
+              "Periksa nominal dan nama rekening sebelum menyetujui."
+            );
+          }
+          if (/laporan|pdf|excel|unduh|export/.test(t)) {
+            return (
+              "Laporan bulanan:\n" +
+              "1. Buka menu **Laporan bulanan**.\n" +
+              "2. Pilih periode.\n" +
+              "3. Unduh PDF per jenis (keuangan, pajak, invoice, murid) atau **Unduh semua**.\n" +
+              "4. Slip gaji / BPJS / PPh 21 (format standar) juga ada di kartu laporan.\n" +
+              "5. **Export Excel** mengunduh CSV untuk dibuka di Excel/Numbers.\n\n" +
+              "Di iPad: izinkan unduhan; bila popup diblokir, file HTML/CSV tetap diunduh ke Files."
+            );
+          }
+          if (/invoice|tagihan/.test(t)) {
+            return (
+              "Invoice:\n" +
+              "1. Menu **Billing** → buat invoice manual atau bulk untuk kelas aktif.\n" +
+              "2. Isi paket, jatuh tempo, diskon/admin/pajak bila perlu.\n" +
+              "3. Murid/ortu dapat melihat tagihan di portal (sesuai role).\n" +
+              "4. Cetak invoice lewat tombol unduh/print pada daftar tagihan."
+            );
+          }
+          if (/password|token|login|rahasia/.test(t)) {
+            return (
+              "Saya tidak meminta atau menyimpan password, token, atau data sensitif. " +
+              "Kelola akun di **Pengaturan** (admin). Untuk mode tanpa login, itu pengaturan server sementara."
+            );
+          }
+          return (
+            `Saya siap membantu sebagai Kak KIDDLES di halaman **${page}** (role: ${role}).\n\n` +
+            "Anda bisa bertanya misalnya:\n" +
+            "• Cara scan absensi QR\n" +
+            "• Cara verifikasi bukti pembayaran\n" +
+            "• Cara unduh laporan PDF / Excel\n" +
+            "• Cara buat invoice\n\n" +
+            "Saya tidak bisa membaca angka live dari database di chat ini — buka menu terkait untuk data aktual. " +
+            "(Layanan AI eksternal sedang tidak merespons; jawaban ini dari panduan internal.)"
+          );
+        };
+
+        try {
+          const response = await invokeLLM({
+            // Jangan hardcode model yang ditolak platform (error "pattern")
+            maxTokens: 800,
+            messages: [
+              { role: "system", content: systemPrompt },
+              ...cleaned.map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+            ],
+          });
+          const raw = response.choices?.[0]?.message?.content;
+          let content = "";
+          if (typeof raw === "string") content = raw.trim();
+          else if (Array.isArray(raw)) {
+            content = raw
+              .map((part) => (typeof part === "object" && part && "text" in part ? String((part as { text?: string }).text || "") : ""))
+              .join("\n")
+              .trim();
+          }
+          if (!content) content = fallbackReply(lastUser);
+          return { content };
+        } catch (error) {
+          console.error("[assistant.chat] LLM failed", error);
+          // Jangan teruskan pesan teknis Zod/API ke user
+          return { content: fallbackReply(lastUser) };
+        }
       }),
   }),
+
 
   accounting: router({
     listAccounts: managerProcedure.query(async () => {
@@ -343,16 +462,285 @@ export const domainRouter = router({
       ]);
       return rows.map((invoice) => ({ ...invoice, student: studentRows.find((student) => student.id === invoice.studentId) ?? null, package: packageRows.find((item) => item.id === invoice.packageId) ?? null }));
     }),
+    /** Detail invoice + timeline proses (diterbitkan → bukti → verifikasi → dibukukan) */
+    getDetail: protectedProcedure
+      .input(z.object({ invoiceId: staffId.optional(), invoiceNumber: z.string().trim().min(3).max(48).optional() }))
+      .query(async ({ input }) => {
+        const db = await getDb();
+        if (!db) throw unavailable();
+        if (!input.invoiceId && !input.invoiceNumber) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Pilih invoiceId atau invoiceNumber." });
+        }
+        const invRows = input.invoiceId
+          ? await db.select().from(invoices).where(and(eq(invoices.id, input.invoiceId), isNull(invoices.deletedAt))).limit(1)
+          : await db.select().from(invoices).where(and(eq(invoices.invoiceNumber, input.invoiceNumber!), isNull(invoices.deletedAt))).limit(1);
+        const invoice = invRows[0];
+        if (!invoice) throw new TRPCError({ code: "NOT_FOUND", message: "Invoice tidak ditemukan." });
+
+        const [student] = await db.select().from(students).where(eq(students.id, invoice.studentId)).limit(1);
+        const pkg = invoice.packageId
+          ? (await db.select().from(packages).where(eq(packages.id, invoice.packageId)).limit(1))[0]
+          : null;
+        const evidence = await db.select().from(paymentEvidence)
+          .where(and(eq(paymentEvidence.invoiceId, invoice.id), isNull(paymentEvidence.deletedAt)))
+          .orderBy(desc(paymentEvidence.createdAt));
+        const logs = await db.select().from(activityLogs)
+          .where(and(eq(activityLogs.entityType, "invoice"), eq(activityLogs.entityId, invoice.id)))
+          .orderBy(desc(activityLogs.createdAt))
+          .limit(50);
+        const evidenceLogs = evidence.length
+          ? await db.select().from(activityLogs)
+              .where(eq(activityLogs.entityType, "payment_evidence"))
+              .orderBy(desc(activityLogs.createdAt))
+              .limit(100)
+          : [];
+        const relatedEvidenceLogs = evidenceLogs.filter((l) => evidence.some((e) => e.id === l.entityId));
+
+        const outstanding = Math.max(0, invoice.total - invoice.paidAmount);
+        const steps: Array<{ key: string; label: string; at: Date | null; done: boolean; detail: string }> = [];
+
+        steps.push({
+          key: "created",
+          label: "Invoice diterbitkan",
+          at: invoice.createdAt,
+          done: true,
+          detail: `No. ${invoice.invoiceNumber} · total ${invoice.total}`,
+        });
+
+        const firstEvidence = [...evidence].sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt))[0];
+        steps.push({
+          key: "evidence_uploaded",
+          label: "Bukti pembayaran diunggah",
+          at: firstEvidence?.createdAt ?? null,
+          done: Boolean(firstEvidence),
+          detail: firstEvidence
+            ? `${evidence.length} berkas · status terakhir: ${evidence[0]?.status}`
+            : "Belum ada bukti diunggah",
+        });
+
+        const approved = evidence.find((e) => e.status === "approved");
+        const reviewed = evidence.find((e) => e.reviewedAt);
+        steps.push({
+          key: "verified",
+          label: "Diverifikasi admin",
+          at: approved?.reviewedAt ?? reviewed?.reviewedAt ?? null,
+          done: Boolean(approved) || invoice.status === "paid" || invoice.status === "partial",
+          detail: approved
+            ? `Bukti disetujui · nominal bukti ${approved.amount}`
+            : evidence.some((e) => e.status === "rejected")
+              ? "Ada bukti ditolak"
+              : "Menunggu verifikasi",
+        });
+
+        const paidDone = invoice.status === "paid" || invoice.paidAmount >= invoice.total;
+        steps.push({
+          key: "booked",
+          label: "Dibukukan / dilunasi",
+          at: paidDone ? (invoice.updatedAt || invoice.createdAt) : null,
+          done: paidDone,
+          detail: paidDone
+            ? `Status ${invoice.status} · dibayar ${invoice.paidAmount} dari ${invoice.total}`
+            : `Sisa piutang ${outstanding} · status ${invoice.status}`,
+        });
+
+        const overdue = invoice.status === "overdue" || (!paidDone && new Date(invoice.dueDate) < new Date());
+        steps.push({
+          key: "due",
+          label: "Jatuh tempo",
+          at: invoice.dueDate,
+          done: true,
+          detail: overdue ? "Lewat jatuh tempo / overdue" : "Dalam periode jatuh tempo",
+        });
+
+        return {
+          invoice: {
+            ...invoice,
+            outstanding,
+            student: student ?? null,
+            package: pkg ?? null,
+          },
+          evidence,
+          timeline: steps,
+          activity: [...logs, ...relatedEvidenceLogs]
+            .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
+            .slice(0, 40)
+            .map((l) => ({
+              id: l.id,
+              action: l.action,
+              entityType: l.entityType,
+              entityId: l.entityId,
+              createdAt: l.createdAt,
+              metadata: l.metadata,
+            })),
+        };
+      }),
+
     packages: managerProcedure.query(async () => {
       const db = await getDb();
       if (!db) return [];
-      return db.select().from(packages).where(eq(packages.isActive, 1)).orderBy(packages.name);
+      let rows = await db.select().from(packages).where(eq(packages.isActive, 1)).orderBy(packages.name);
+      if (!rows.length) {
+        const defaults = [
+          { name: "Kinder Term 4", program: "Kinder", price: 1_850_000, sessionCount: 8, isActive: 1 },
+          { name: "Primary Term 4", program: "Primary", price: 2_250_000, sessionCount: 8, isActive: 1 },
+          { name: "Conversation Club", program: "Conversation", price: 1_200_000, sessionCount: 6, isActive: 1 },
+        ];
+        for (const pkg of defaults) {
+          await db.insert(packages).values(pkg);
+        }
+        rows = await db.select().from(packages).where(eq(packages.isActive, 1)).orderBy(packages.name);
+      }
+      return rows;
     }),
+    createPackage: managerProcedure
+      .input(z.object({
+        name: z.string().trim().min(2).max(120),
+        program: z.string().trim().min(2).max(80),
+        price: z.number().int().positive(),
+        sessionCount: z.number().int().min(1).max(200),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const db = await getDb();
+        if (!db) throw unavailable();
+        const result = await db.insert(packages).values({ ...input, isActive: 1 });
+        const id = Number(result[0].insertId);
+        await db.insert(activityLogs).values({ actorUserId: ctx.user.id, entityType: "package", entityId: id, action: "created" });
+        return { id };
+      }),
     activeClassCandidates: managerProcedure.query(async () => {
       const db = await getDb();
       if (!db) return [];
       return db.select({ id: students.id, studentNo: students.studentNo, fullName: students.fullName, program: students.program, remainingSessions: students.remainingSessions }).from(students).where(and(eq(students.status, "active"), eq(students.classStatus, "active"), isNull(students.deletedAt))).orderBy(students.fullName).limit(500);
     }),
+
+    /** Inject data contoh untuk demo tracking invoice (murid + paket + invoice + bukti) */
+    seedDemoTracking: managerProcedure.mutation(async ({ ctx }) => {
+      const db = await getDb();
+      if (!db) throw unavailable();
+
+      // Paket
+      let packageId: number;
+      const existingPkg = await db.select().from(packages).where(eq(packages.isActive, 1)).limit(1);
+      if (existingPkg[0]) {
+        packageId = existingPkg[0].id;
+      } else {
+        const pr = await db.insert(packages).values({
+          name: "Kinder Term Demo",
+          program: "Kinder",
+          price: 1_000_000,
+          sessionCount: 8,
+          isActive: 1,
+        });
+        packageId = Number(pr[0].insertId);
+      }
+
+      // Murid contoh
+      const studentNo = `KBS-DEMO-${String(Date.now()).slice(-5)}`;
+      const sr = await db.insert(students).values({
+        studentNo,
+        fullName: "Nadine Putri (Demo)",
+        guardianName: "Ibu Sari Demo",
+        guardianPhone: "081234567890",
+        program: "Kinder",
+        remainingSessions: 6,
+        classStatus: "active",
+        status: "active",
+      });
+      const studentId = Number(sr[0].insertId);
+
+      // Invoice
+      const invoiceNumber = `INV-DEMO-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${String(Date.now()).slice(-4)}`;
+      const due = new Date();
+      due.setDate(due.getDate() + 14);
+      const ir = await db.insert(invoices).values({
+        invoiceNumber,
+        studentId,
+        packageId,
+        subtotal: 1_000_000,
+        discount: 0,
+        adminFee: 0,
+        tax: 0,
+        total: 1_000_000,
+        paidAmount: 500_000,
+        status: "partial",
+        dueDate: due,
+      });
+      const invoiceId = Number(ir[0].insertId);
+      await db.insert(activityLogs).values({
+        actorUserId: ctx.user.id,
+        entityType: "invoice",
+        entityId: invoiceId,
+        action: "created",
+        metadata: JSON.stringify({ invoiceNumber, demo: true }),
+      });
+
+      // Bukti sebagian (approved) — objectKey dummy
+      const er = await db.insert(paymentEvidence).values({
+        invoiceId,
+        objectKey: `demo/evidence-${invoiceId}.jpg`,
+        stableUrl: `/manus-storage/demo/evidence-${invoiceId}.jpg`,
+        mimeType: "image/jpeg",
+        amount: 500_000,
+        status: "approved",
+        note: "Transfer BCA demo — cicilan 1",
+        createdBy: ctx.user.id,
+        reviewedBy: ctx.user.id,
+        reviewedAt: new Date(),
+      });
+      const evidenceId = Number(er[0].insertId);
+      await db.insert(activityLogs).values({
+        actorUserId: ctx.user.id,
+        entityType: "payment_evidence",
+        entityId: evidenceId,
+        action: "uploaded",
+        metadata: JSON.stringify({ invoiceId, demo: true }),
+      });
+      await db.insert(activityLogs).values({
+        actorUserId: ctx.user.id,
+        entityType: "payment_evidence",
+        entityId: evidenceId,
+        action: "reviewed:approved",
+        metadata: JSON.stringify({ invoiceId, demo: true }),
+      });
+
+      // Invoice kedua: belum bayar (full piutang)
+      const inv2 = `INV-DEMO-UNPAID-${String(Date.now()).slice(-4)}`;
+      const due2 = new Date();
+      due2.setDate(due2.getDate() - 3); // overdue-ish
+      const ir2 = await db.insert(invoices).values({
+        invoiceNumber: inv2,
+        studentId,
+        packageId,
+        subtotal: 1_000_000,
+        discount: 0,
+        adminFee: 0,
+        tax: 0,
+        total: 1_000_000,
+        paidAmount: 0,
+        status: "overdue",
+        dueDate: due2,
+      });
+      const invoiceId2 = Number(ir2[0].insertId);
+      await db.insert(activityLogs).values({
+        actorUserId: ctx.user.id,
+        entityType: "invoice",
+        entityId: invoiceId2,
+        action: "created",
+        metadata: JSON.stringify({ invoiceNumber: inv2, demo: true }),
+      });
+
+      return {
+        studentId,
+        studentNo,
+        packageId,
+        invoices: [
+          { id: invoiceId, invoiceNumber, status: "partial" },
+          { id: invoiceId2, invoiceNumber: inv2, status: "overdue" },
+        ],
+        message: "Data contoh tracking siap. Klik nomor invoice di daftar Billing.",
+      };
+    }),
+
     createInvoice: managerProcedure
       .input(z.object({ studentId: staffId, packageId: staffId.nullish(), subtotal: z.number().int().min(0), discount: z.number().int().min(0).default(0), adminFee: z.number().int().min(0).default(0), tax: z.number().int().min(0).default(0), dueDate: z.coerce.date() }))
       .mutation(async ({ input, ctx }) => {
@@ -457,6 +845,63 @@ export const domainRouter = router({
       if (!db) return [];
       return db.select().from(sessions).where(isNull(sessions.deletedAt)).orderBy(sessions.startsAt).limit(50);
     }),
+    create: staffProcedure
+      .input(z.object({
+        className: z.string().trim().min(2).max(160),
+        program: z.string().trim().min(2).max(80),
+        room: z.string().trim().max(120).optional(),
+        startsAt: z.coerce.date(),
+        endsAt: z.coerce.date(),
+        activateQr: z.boolean().default(false),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const db = await getDb();
+        if (!db) throw unavailable();
+        if (input.endsAt <= input.startsAt) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Waktu selesai harus setelah waktu mulai." });
+        }
+        const activate = input.activateQr;
+        const result = await db.insert(sessions).values({
+          className: input.className,
+          program: input.program,
+          room: input.room || null,
+          teacherUserId: ctx.user.id,
+          startsAt: input.startsAt,
+          endsAt: input.endsAt,
+          status: activate ? "active" : "scheduled",
+          qrStatus: activate ? "active" : "inactive",
+          qrActivatedAt: activate ? new Date() : null,
+        });
+        const id = Number(result[0].insertId);
+        await db.insert(activityLogs).values({
+          actorUserId: ctx.user.id,
+          entityType: "session",
+          entityId: id,
+          action: activate ? "created_qr_active" : "created",
+        });
+        return { id };
+      }),
+    /** Buat sesi demo yang sedang berlangsung (untuk uji scan QR) */
+    createDemoNow: staffProcedure.mutation(async ({ ctx }) => {
+      const db = await getDb();
+      if (!db) throw unavailable();
+      const startsAt = new Date(Date.now() - 15 * 60 * 1000);
+      const endsAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      const result = await db.insert(sessions).values({
+        className: "Demo Primary — uji QR",
+        program: "Primary",
+        room: "Ruang 01",
+        teacherUserId: ctx.user.id,
+        startsAt,
+        endsAt,
+        status: "active",
+        qrStatus: "active",
+        qrActivatedAt: new Date(),
+      });
+      const id = Number(result[0].insertId);
+      await db.insert(activityLogs).values({ actorUserId: ctx.user.id, entityType: "session", entityId: id, action: "created_demo_now" });
+      return { id, startsAt, endsAt };
+    }),
     setQrStatus: staffProcedure
       .input(z.object({ sessionId: staffId, qrStatus: z.enum(["inactive", "active", "closed", "cancelled"]) }))
       .mutation(async ({ input, ctx }) => {
@@ -465,8 +910,18 @@ export const domainRouter = router({
         const [session] = await db.select().from(sessions).where(eq(sessions.id, input.sessionId)).limit(1);
         if (!session) throw new TRPCError({ code: "NOT_FOUND", message: "Pertemuan tidak ditemukan." });
         const now = new Date();
-        if (input.qrStatus === "active" && !isWithinSessionWindow(session, now)) throw new TRPCError({ code: "FORBIDDEN", message: "QR hanya dapat diaktifkan pada jam kelas yang terjadwal." });
-        await db.update(sessions).set({ qrStatus: input.qrStatus, qrActivatedAt: input.qrStatus === "active" ? now : session.qrActivatedAt, qrClosedAt: input.qrStatus === "closed" ? now : session.qrClosedAt, status: input.qrStatus === "active" ? "active" : session.status }).where(eq(sessions.id, input.sessionId));
+        // Izinkan aktifkan jika dalam window ATAU admin/owner override untuk uji
+        const within = isWithinSessionWindow(session, now);
+        const isAdmin = ["admin", "owner"].includes(ctx.user.role);
+        if (input.qrStatus === "active" && !within && !isAdmin) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "QR hanya dapat diaktifkan pada jam kelas yang terjadwal." });
+        }
+        await db.update(sessions).set({
+          qrStatus: input.qrStatus,
+          qrActivatedAt: input.qrStatus === "active" ? now : session.qrActivatedAt,
+          qrClosedAt: input.qrStatus === "closed" ? now : session.qrClosedAt,
+          status: input.qrStatus === "active" ? "active" : session.status,
+        }).where(eq(sessions.id, input.sessionId));
         await db.insert(activityLogs).values({ actorUserId: ctx.user.id, entityType: "session", entityId: input.sessionId, action: `qr:${input.qrStatus}` });
         return { success: true };
       }),
@@ -539,11 +994,312 @@ export const domainRouter = router({
       }),
   }),
 
+
+  /** Tracking piutang, utang, arus kas (agregasi dari invoice + procurement) */
+  cashflow: router({
+    summary: managerProcedure.query(async () => {
+      const db = await getDb();
+      if (!db) {
+        return {
+          piutang: { total: 0, count: 0, items: [] as Array<Record<string, unknown>> },
+          utang: { total: 0, count: 0, items: [] as Array<Record<string, unknown>> },
+          cashflow: { masuk: 0, keluar: 0, netto: 0 },
+          periodLabel: "Database belum tersedia",
+        };
+      }
+
+      const invRows = await db.select().from(invoices).where(isNull(invoices.deletedAt)).orderBy(desc(invoices.dueDate)).limit(300);
+      const procRows = await db.select().from(procurements).where(isNull(procurements.deletedAt)).orderBy(desc(procurements.purchaseDate)).limit(300);
+
+      const piutangItems = invRows
+        .filter((inv) => inv.status !== "cancelled" && inv.status !== "paid")
+        .map((inv) => {
+          const outstanding = Math.max(0, inv.total - inv.paidAmount);
+          return {
+            id: inv.id,
+            ref: inv.invoiceNumber,
+            party: `Murid #${inv.studentId}`,
+            total: inv.total,
+            paid: inv.paidAmount,
+            outstanding,
+            status: inv.status,
+            dueDate: inv.dueDate,
+            type: "piutang" as const,
+          };
+        })
+        .filter((x) => x.outstanding > 0);
+
+      const utangItems = procRows
+        .filter((p) => p.paymentMethod === "payable" && p.status !== "cancelled" && p.status !== "paid")
+        .map((p) => ({
+          id: p.id,
+          ref: p.purchaseNumber,
+          party: p.vendorName,
+          total: p.total,
+          paid: p.status === "paid" ? p.total : 0,
+          outstanding: p.status === "paid" ? 0 : p.total,
+          status: p.status,
+          dueDate: p.purchaseDate,
+          itemName: p.itemName,
+          type: "utang" as const,
+        }));
+
+      // Arus kas kasar: invoice yang sudah dibayar (masuk) + procurement cash/bank (keluar)
+      const masuk = invRows.reduce((sum, inv) => sum + (inv.paidAmount || 0), 0);
+      const keluar = procRows
+        .filter((p) => p.paymentMethod !== "payable" && p.status !== "cancelled")
+        .reduce((sum, p) => sum + p.total, 0);
+
+      return {
+        piutang: {
+          total: piutangItems.reduce((s, i) => s + i.outstanding, 0),
+          count: piutangItems.length,
+          items: piutangItems.slice(0, 50),
+        },
+        utang: {
+          total: utangItems.reduce((s, i) => s + i.outstanding, 0),
+          count: utangItems.length,
+          items: utangItems.slice(0, 50),
+        },
+        cashflow: {
+          masuk,
+          keluar,
+          netto: masuk - keluar,
+        },
+        periodLabel: "Semua data tercatat (agregasi live)",
+      };
+    }),
+  }),
+
   payroll: router({
     list: managerProcedure.query(async () => {
       const db = await getDb();
       if (!db) return [];
       return db.select().from(teacherPayouts).where(isNull(teacherPayouts.deletedAt)).orderBy(desc(teacherPayouts.createdAt)).limit(100);
     }),
+  }),
+
+  /** Absensi karyawan/admin: geofence + selfie (MVP, tanpa suara) */
+  staffAttendance: router({
+    office: staffProcedure.query(async () => {
+      const db = await getDb();
+      if (db) {
+        try {
+          const rows = await db.select().from(officeLocations).where(eq(officeLocations.isActive, "yes")).orderBy(desc(officeLocations.updatedAt)).limit(5);
+          if (rows[0]) {
+            return {
+              id: rows[0].id,
+              name: rows[0].name,
+              address: rows[0].address,
+              latitude: Number(rows[0].latitude),
+              longitude: Number(rows[0].longitude),
+              radiusMeters: rows[0].radiusMeters,
+              source: "db" as const,
+            };
+          }
+          // Auto-seed satu titik default agar user bisa langsung coba
+          const inserted = await db.insert(officeLocations).values({
+            name: DEFAULT_OFFICE.name,
+            address: DEFAULT_OFFICE.address,
+            latitude: DEFAULT_OFFICE.latitude,
+            longitude: DEFAULT_OFFICE.longitude,
+            radiusMeters: DEFAULT_OFFICE.radiusMeters,
+            isActive: "yes",
+          });
+          return {
+            id: Number(inserted[0].insertId),
+            name: DEFAULT_OFFICE.name,
+            address: DEFAULT_OFFICE.address,
+            latitude: Number(DEFAULT_OFFICE.latitude),
+            longitude: Number(DEFAULT_OFFICE.longitude),
+            radiusMeters: DEFAULT_OFFICE.radiusMeters,
+            source: "seeded" as const,
+          };
+        } catch (error) {
+          console.error("[staffAttendance.office]", error);
+          // Tabel belum dimigrasi — fallback default agar UI tidak blank
+        }
+      }
+      return {
+        id: 0,
+        name: DEFAULT_OFFICE.name,
+        address: DEFAULT_OFFICE.address,
+        latitude: Number(DEFAULT_OFFICE.latitude),
+        longitude: Number(DEFAULT_OFFICE.longitude),
+        radiusMeters: DEFAULT_OFFICE.radiusMeters,
+        source: "default" as const,
+      };
+    }),
+
+    saveOffice: managerProcedure
+      .input(z.object({
+        name: z.string().trim().min(2).max(120),
+        address: z.string().trim().max(300).optional(),
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+        /** Radius meter (default 50). GPS ponsel jarang akurat <10 m. */
+        radiusMeters: z.number().int().min(1).max(500).default(50).optional(),
+      }))
+      .mutation(async ({ input }) => {
+        const db = await getDb();
+        if (!db) throw unavailable();
+        const radiusMeters = input.radiusMeters ?? 50;
+        const existing = await db.select().from(officeLocations).where(eq(officeLocations.isActive, "yes")).limit(1);
+        if (existing[0]) {
+          await db.update(officeLocations).set({
+            name: input.name,
+            address: input.address || null,
+            latitude: String(input.latitude),
+            longitude: String(input.longitude),
+            radiusMeters,
+          }).where(eq(officeLocations.id, existing[0].id));
+          return { id: existing[0].id, radiusMeters };
+        }
+        const result = await db.insert(officeLocations).values({
+          name: input.name,
+          address: input.address || null,
+          latitude: String(input.latitude),
+          longitude: String(input.longitude),
+          radiusMeters,
+          isActive: "yes",
+        });
+        return { id: Number(result[0].insertId), radiusMeters };
+      }),
+
+    todayMine: staffProcedure.query(async ({ ctx }) => {
+      const db = await getDb();
+      if (!db) return [];
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const rows = await db.select().from(staffAttendance)
+        .where(and(eq(staffAttendance.userId, ctx.user.id), isNull(staffAttendance.deletedAt)))
+        .orderBy(desc(staffAttendance.createdAt))
+        .limit(50);
+      return rows.filter((r) => r.createdAt >= start);
+    }),
+
+    listToday: managerProcedure.query(async () => {
+      const db = await getDb();
+      if (!db) return [];
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const rows = await db.select().from(staffAttendance)
+        .where(isNull(staffAttendance.deletedAt))
+        .orderBy(desc(staffAttendance.createdAt))
+        .limit(200);
+      return rows.filter((r) => r.createdAt >= start);
+    }),
+
+    checkIn: staffProcedure
+      .input(z.object({
+        type: z.enum(["check_in", "check_out"]),
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+        accuracyMeters: z.number().min(0).max(5000).optional(),
+        photoBase64: z.string().min(100).max(8_000_000),
+        note: z.string().trim().max(300).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const db = await getDb();
+        if (!db) throw unavailable();
+        // Pastikan migrasi 0009 sudah dijalankan (tabel staffAttendance / officeLocations)
+
+        // Resolve office
+        let officeId: number | null = null;
+        let officeLat = Number(DEFAULT_OFFICE.latitude);
+        let officeLng = Number(DEFAULT_OFFICE.longitude);
+        let radius = DEFAULT_OFFICE.radiusMeters;
+        const offices = await db.select().from(officeLocations).where(eq(officeLocations.isActive, "yes")).limit(1);
+        if (offices[0]) {
+          officeId = offices[0].id;
+          officeLat = Number(offices[0].latitude);
+          officeLng = Number(offices[0].longitude);
+          radius = offices[0].radiusMeters;
+        }
+
+        const distance = Math.round(haversineMeters(input.latitude, input.longitude, officeLat, officeLng));
+        const accuracy = input.accuracyMeters != null ? Math.round(input.accuracyMeters) : null;
+        // Terima jika dalam radius, ATAU jarak masih dalam akurasi GPS (agar user bisa coba di lapangan)
+        const effectiveLimit = Math.max(radius, accuracy != null ? Math.min(accuracy, 80) : radius);
+
+        let status: "ok" | "out_of_range" | "low_accuracy" | "pending_review" = "ok";
+        if (distance > effectiveLimit) status = "out_of_range";
+        else if (distance > radius || (accuracy != null && accuracy > 40)) status = "low_accuracy";
+
+        // Upload selfie
+        const raw = input.photoBase64.replace(/^data:image\/\w+;base64,/, "");
+        const bytes = Buffer.from(raw, "base64");
+        if (bytes.length < 500) throw new TRPCError({ code: "BAD_REQUEST", message: "Foto selfie tidak valid." });
+        if (bytes.length > 6_000_000) throw new TRPCError({ code: "BAD_REQUEST", message: "Foto terlalu besar (maks ~4MB)." });
+        const stored = await storagePut(
+          `kiddles/staff-attendance/${ctx.user.id}-${Date.now()}.jpg`,
+          bytes,
+          "image/jpeg",
+        );
+        const photoUrl = `/manus-storage/${stored.key}`;
+
+        if (status === "out_of_range") {
+          // Masih simpan untuk audit, tapi tandai gagal
+          const result = await db.insert(staffAttendance).values({
+            userId: ctx.user.id,
+            type: input.type,
+            status,
+            latitude: String(input.latitude),
+            longitude: String(input.longitude),
+            accuracyMeters: accuracy,
+            distanceMeters: distance,
+            officeLocationId: officeId,
+            photoObjectKey: stored.key,
+            photoUrl,
+            note: input.note || null,
+            userAgent: null,
+          });
+          await db.insert(activityLogs).values({
+            actorUserId: ctx.user.id,
+            entityType: "staff_attendance",
+            entityId: Number(result[0].insertId),
+            action: `${input.type}:out_of_range`,
+            metadata: JSON.stringify({ distance, radius }),
+          });
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: `Di luar area kantor (batas efektif ~${effectiveLimit} m, radius titik ${radius} m). Jarak Anda ~${distance} m. Minta admin set ulang titik kantor di lokasi nyata, atau dekat ke titik tersebut.`,
+          });
+        }
+
+        const result = await db.insert(staffAttendance).values({
+          userId: ctx.user.id,
+          type: input.type,
+          status,
+          latitude: String(input.latitude),
+          longitude: String(input.longitude),
+          accuracyMeters: accuracy,
+          distanceMeters: distance,
+          officeLocationId: officeId,
+          photoObjectKey: stored.key,
+          photoUrl,
+          note: input.note || null,
+          userAgent: null,
+        });
+        const id = Number(result[0].insertId);
+        await db.insert(activityLogs).values({
+          actorUserId: ctx.user.id,
+          entityType: "staff_attendance",
+          entityId: id,
+          action: `${input.type}:${status}`,
+          metadata: JSON.stringify({ distance, accuracy }),
+        });
+        return {
+          id,
+          status,
+          distanceMeters: distance,
+          accuracyMeters: accuracy,
+          photoUrl,
+          message:
+            status === "low_accuracy"
+              ? `Berhasil dengan peringatan: akurasi GPS rendah (${accuracy} m). Status: perlu perhatian.`
+              : `Berhasil ${input.type === "check_in" ? "check-in" : "check-out"}. Jarak ke kantor ~${distance} m.`,
+        };
+      }),
   }),
 });
