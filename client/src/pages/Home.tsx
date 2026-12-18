@@ -61,6 +61,7 @@ import {
   Plus,
   Receipt,
   Search,
+  Send,
   ScanLine,
   ShieldCheck,
   Settings2,
@@ -1280,9 +1281,43 @@ function DemoSettingsPage({ onNotify }: { onNotify: (message: string) => void })
   return <div className="page-stack"><SectionHeader eyebrow="Demo publik" title="Pengaturan demo" description="Mode ini sengaja read-only agar aman untuk calon pembeli." /><section className="panel settings-profile"><div className="settings-profile-head"><div className="settings-logo"><img src={logoUrl} alt="Logo KIDDLES" /></div><div><span className="eyebrow">Demo presentasi</span><h3>KIDDLES BSD</h3><p>Owner Demo · West Village Business Park 2, D-8 · Kabupaten Tangerang</p></div><StatusPill tone="lime">Data aman</StatusPill></div><div className="mini-insight"><Check size={14} /> Tidak ada login yang diperlukan pada domain Cloudflare Pages.</div><div className="mini-insight"><Check size={14} /> Semua angka, nama, invoice, jurnal, dan pajak adalah data contoh.</div><div className="mini-insight"><Check size={14} /> Tombol simpan, upload, generate, dan ubah status hanya mensimulasikan workflow di browser.</div><div className="settings-save"><span>URL demo: domain Cloudflare Pages + <strong>?demo=1</strong></span><button className="button button--dark" onClick={() => onNotify("Mode demo aktif. Operasional production tetap menggunakan login.")}>Coba workflow lagi</button></div></section></div>;
 }
 
+function demoAssistantAnswer(question: string) {
+  const text = question.toLowerCase().trim();
+  if (!text) return "Silakan tulis pertanyaan. Saya dapat menjelaskan menu dan alur demo KIDDLES.";
+  if (text.includes("invoice") || text.includes("tagihan") || text.includes("bayar")) return "Invoice dibuat dari menu Invoice & Pembayaran. Pada demo, invoice hanya contoh. Klik PDF pada baris invoice untuk membuka dokumen, lalu pilih Print atau Save as PDF. Generate otomatis hanya menghitung murid yang aktif dan kelasnya aktif.";
+  if (text.includes("absen") || text.includes("qr")) return "Buka Jadwal & Kelas untuk melihat kelas yang QR-nya aktif. Guru dapat memakai menu Scan QR. Pada demo, klik Simulasikan scan QR atau masukkan token KBSQR-DEMO-202. Data scan tidak masuk ke database production.";
+  if (text.includes("murid") || text.includes("course") || text.includes("sesi")) return "Menu Murid menampilkan nomor induk, wali, program, status kelas, dan sisa course. Contoh: paket 8 pertemuan akan berkurang saat kehadiran dicatat pada aplikasi production.";
+  if (text.includes("crm") || text.includes("lead") || text.includes("daftar")) return "CRM dipakai untuk mencatat calon murid. Statusnya dapat berpindah dari Baru, Dihubungi, Trial, sampai Daftar. Setelah calon murid mendaftar, Admin dapat membuat data murid dan invoice.";
+  if (text.includes("procurement") || text.includes("pembelian") || text.includes("akunt")) return "Procurement mencatat pemasok, barang, kategori, cara bayar, dan akun. Contoh pembelian dipetakan ke jurnal debit-kredit, sehingga dampaknya terlihat pada buku besar, aset, utang, dan beban.";
+  if (text.includes("laporan") || text.includes("pdf") || text.includes("cetak")) return "Untuk laporan, buka Laporan Bulanan lalu klik Simpan PDF. Dokumen akan dibuka di tab cetak. Di iPad, pilih Print atau Save as PDF. Jika popup diblokir, sistem menyediakan file HTML cadangan yang bisa dibuka dari Files.";
+  if (text.includes("pajak") || text.includes("pph") || text.includes("ppn")) return "Menu Pajak menampilkan contoh PPh 21 honor guru, PPh Final UMKM 0,5%, dan PPN pendidikan. Angka demo harus diperiksa lagi berdasarkan profil pajak, status PKP, NPWP atau NITKU, dan aturan yang berlaku sebelum pelaporan resmi.";
+  if (text.includes("payroll") || text.includes("gaji") || text.includes("honor")) return "Payroll guru ada di menu Keuangan. Pilih PDF pada baris guru untuk membuka slip honor. Slip demo berisi sesi, honor bruto, PPh 21, potongan, dan honor bersih.";
+  if (text.includes("data") || text.includes("login") || text.includes("aman") || text.includes("production")) return "Halaman Cloudflare adalah demo publik. Nama, nominal, invoice, jurnal, dan pajak adalah data contoh. Demo tidak meminta login dan tidak membaca atau mengubah database production.";
+  return "Saya bisa menjelaskan CRM, murid dan sisa course, jadwal dan QR, absensi, invoice, procurement, akuntansi, payroll, laporan PDF, dan pajak. Coba tulis: bagaimana cetak invoice?";
+}
+
 function DemoAssistant({ onNotify }: { onNotify: (message: string) => void }) {
   const [open, setOpen] = useState(false);
-  return <><button className="button button--dark" style={{ position: "fixed", right: 22, bottom: 22, zIndex: 30, borderRadius: 999 }} onClick={() => setOpen((value) => !value)}><MessageCircle size={16} /> Tanya Kak KIDDLES</button>{open && <div className="panel" style={{ position: "fixed", right: 22, bottom: 76, width: 300, zIndex: 30, boxShadow: "0 18px 48px rgba(23,32,43,.18)" }}><span className="eyebrow">AI customer support · demo</span><h3>Halo, saya Kak KIDDLES.</h3><p>Saya bisa menjelaskan alur CRM, invoice, absensi QR, procurement, laporan, payroll, dan pajak. Data di halaman ini hanya contoh.</p><button className="button button--soft" onClick={() => onNotify("Kak KIDDLES: pilih menu Laporan bulanan lalu klik Simpan PDF untuk melihat dokumen siap cetak.")}>Jelaskan cetak PDF</button></div>}</>;
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<{ from: "user" | "assistant"; text: string }[]>([
+    { from: "assistant", text: "Halo, saya Kak KIDDLES. Silakan bertanya dengan bahasa sehari-hari. Saya akan menjelaskan menu demo dengan singkat." },
+  ]);
+  const ask = (value = question) => {
+    const clean = value.trim();
+    if (!clean) return;
+    setMessages((current) => [...current, { from: "user", text: clean }, { from: "assistant", text: demoAssistantAnswer(clean) }]);
+    setQuestion("");
+  };
+  return <>
+    <button className="button button--dark" style={{ position: "fixed", right: 22, bottom: 22, zIndex: 30, borderRadius: 999 }} onClick={() => setOpen((value) => !value)}><MessageCircle size={16} /> Tanya Kak KIDDLES</button>
+    {open && <div className="panel" style={{ position: "fixed", right: 22, bottom: 76, width: "min(360px, calc(100vw - 32px))", zIndex: 30, boxShadow: "0 18px 48px rgba(23,32,43,.18)", padding: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "start" }}><div><span className="eyebrow">Kak KIDDLES · Demo</span><h3 style={{ margin: "4px 0 0" }}>Asisten KIDDLES</h3></div><button className="icon-button" onClick={() => setOpen(false)} aria-label="Tutup chat"><X size={16} /></button></div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "12px 0" }}>{["Cara cetak PDF?", "Cara scan QR?", "Apa itu procurement?"].map((item) => <button key={item} className="button button--soft" style={{ fontSize: 11, padding: "6px 8px" }} onClick={() => ask(item)}>{item}</button>)}</div>
+      <div style={{ maxHeight: 240, overflowY: "auto", display: "grid", gap: 8, marginBottom: 10 }}>{messages.map((item, index) => <div key={`${item.from}-${index}`} style={{ background: item.from === "user" ? "#eef4fb" : "#f5f6f3", borderRadius: 10, padding: "8px 10px", fontSize: 12, lineHeight: 1.45, marginLeft: item.from === "user" ? 24 : 0 }}>{item.text}</div>)}</div>
+      <form onSubmit={(event) => { event.preventDefault(); ask(); }} style={{ display: "flex", gap: 6 }}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Tulis pertanyaan..." aria-label="Pertanyaan untuk Kak KIDDLES" style={{ minWidth: 0, flex: 1 }} /><button className="button button--dark" type="submit" aria-label="Kirim pertanyaan"><Send size={15} /></button></form>
+      <small style={{ display: "block", marginTop: 8, color: "#68717b" }}>Jawaban demo dibuat dari panduan fitur KIDDLES dan tidak mengakses data production.</small>
+    </div>}
+  </>;
 }
 
 function isPublicDemo() {
