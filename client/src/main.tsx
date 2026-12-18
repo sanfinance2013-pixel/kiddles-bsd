@@ -5,7 +5,6 @@ import { httpBatchLink, TRPCClientError } from "@trpc/client";
 import { createRoot } from "react-dom/client";
 import superjson from "superjson";
 import App from "./App";
-import { startLogin } from "./const";
 import "./index.css";
 
 const queryClient = new QueryClient();
@@ -18,8 +17,7 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
 
   if (!isUnauthorized) return;
 
-  // NO-LOGIN MODE: jangan auto-redirect ke Manus login
-  // startLogin();
+  // NO-LOGIN MODE: unauthorized API calls are handled in the current page.
   console.warn("[auth] unauthorized (ignored — no-login mode)", error.message);
 };
 

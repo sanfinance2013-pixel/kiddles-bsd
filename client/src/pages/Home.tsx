@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { startLogin } from "@/const";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AdminAssistant } from "@/components/AdminAssistant";
 import { PaymentEvidenceReview } from "@/components/PaymentEvidenceReview";
@@ -1106,7 +1105,7 @@ function LoginGate({ loading = false }: { loading?: boolean }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   if (loading) return <div className="auth-gate"><div className="auth-gate-card"><img src={logoUrl} alt="Logo KIDDLES" /><span className="eyebrow">KIDDLES BSD · Workspace operasional</span><h1>Memeriksa sesi login...</h1><p>Sebentar, kami memeriksa akun dan role Anda.</p></div></div>;
-  return <div className="auth-gate"><div className="auth-gate-card"><img src={logoUrl} alt="Logo KIDDLES" /><span className="eyebrow">KIDDLES BSD · Workspace operasional</span><h1>Login diperlukan</h1><p>Gunakan email akun yang dibuat oleh Admin KIDDLES BSD.</p><form className="form-grid" onSubmit={(event) => { event.preventDefault(); setError(""); login.mutate({ email, password }); }}><label className="form-grid__wide"><span>Email</span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label><label className="form-grid__wide"><span>Password</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>{error && <p className="form-grid__wide auth-error">{error}</p>}<button className="button button--dark form-grid__wide" type="submit" disabled={login.isPending}>{login.isPending ? "Memeriksa..." : "Login dengan email"}</button></form><div className="auth-divider"><span>atau</span></div><button className="button button--outline" onClick={() => startLogin()}>Login dengan Manus</button><small>Email baru hanya dapat didaftarkan oleh akun Admin. Akun utama: sanfinance2013@gmail.com.</small></div></div>;
+  return <div className="auth-gate"><div className="auth-gate-card"><img src={logoUrl} alt="Logo KIDDLES" /><span className="eyebrow">KIDDLES BSD · Workspace operasional</span><h1>Login diperlukan</h1><p>Gunakan email akun yang dibuat oleh Admin KIDDLES BSD.</p><form className="form-grid" onSubmit={(event) => { event.preventDefault(); setError(""); login.mutate({ email, password }); }}><label className="form-grid__wide"><span>Email</span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label><label className="form-grid__wide"><span>Password</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>{error && <p className="form-grid__wide auth-error">{error}</p>}<button className="button button--dark form-grid__wide" type="submit" disabled={login.isPending}>{login.isPending ? "Memeriksa..." : "Login dengan email"}</button></form><small>Email baru hanya dapat didaftarkan oleh akun Admin. Akun utama: sanfinance2013@gmail.com.</small></div></div>;
 }
 
 function OperationalHome() {
