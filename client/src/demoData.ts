@@ -198,6 +198,20 @@ export const demoMonthlyReports = [
   { period: "2026-12", label: "Des 2026", revenue: 28640000, expense: 10826000, invoices: 31, attendance: 96 },
 ];
 
+/** Ringkasan operasional dummy setelah project berjalan satu tahun. */
+export const demoYearlyOperations = {
+  year: 2026,
+  customers: { opening: 12, newCustomers: 42, stopped: 9, closing: 45, active: 38, parents: 41, retention: 78 },
+  crm: { totalLeads: 84, contacted: 72, trials: 58, enrolled: 42, conversion: 50, topSource: "Referral" },
+  students: { totalRegistered: 54, active: 45, onLeave: 5, stopped: 4, sessionsPurchased: 678, sessionsUsed: 589, sessionsRemaining: 89 },
+  staff: { total: 8, teachers: 5, admin: 2, owner: 1, active: 7, payrollCycles: 12, attendanceRate: 97 },
+  classes: { activeClasses: 12, completedSessions: 624, qrScans: 4820, averageOccupancy: 82, averageAttendance: 94 },
+  billing: { invoicesIssued: 303, paid: 276, partial: 14, overdue: 13, collectionRate: 91 },
+  procurement: { purchaseOrders: 48, vendors: 17, totalSpend: 87600000, assetsAdded: 18600000 },
+  compliance: { pph21: 5220000, umkmFinal: 1480200, bpjsCompany: 11280000, bpjsEmployee: 5640000, taxReports: 12, bpjsReports: 12 },
+  documents: { invoices: 303, receipts: 276, payrollSlips: 84, attendanceReports: 624, monthlyReports: 12, annualReports: 1, taxReports: 12, procurementDocs: 48 },
+};
+
 export const demoAccountBalances = [
   { code: "1100", name: "Bank KIDDLES BSD", type: "Aset", balance: 18250000 },
   { code: "1200", name: "Peralatan kantor", type: "Aset", balance: 3996000 },
