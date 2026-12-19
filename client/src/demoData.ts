@@ -182,6 +182,22 @@ export const demoReport = {
   journals: demoJournals,
 };
 
+/** Simulasi data dummy setelah KIDDLES berjalan selama satu tahun. */
+export const demoMonthlyReports = [
+  { period: "2026-01", label: "Jan 2026", revenue: 18400000, expense: 10200000, invoices: 18, attendance: 91 },
+  { period: "2026-02", label: "Feb 2026", revenue: 20100000, expense: 10500000, invoices: 20, attendance: 92 },
+  { period: "2026-03", label: "Mar 2026", revenue: 21300000, expense: 11000000, invoices: 22, attendance: 93 },
+  { period: "2026-04", label: "Apr 2026", revenue: 22600000, expense: 11300000, invoices: 23, attendance: 93 },
+  { period: "2026-05", label: "Mei 2026", revenue: 23900000, expense: 11700000, invoices: 24, attendance: 94 },
+  { period: "2026-06", label: "Jun 2026", revenue: 24800000, expense: 12100000, invoices: 25, attendance: 94 },
+  { period: "2026-07", label: "Jul 2026", revenue: 25700000, expense: 12400000, invoices: 26, attendance: 95 },
+  { period: "2026-08", label: "Agu 2026", revenue: 26500000, expense: 12800000, invoices: 27, attendance: 95 },
+  { period: "2026-09", label: "Sep 2026", revenue: 27200000, expense: 13100000, invoices: 28, attendance: 95 },
+  { period: "2026-10", label: "Okt 2026", revenue: 28000000, expense: 13500000, invoices: 29, attendance: 96 },
+  { period: "2026-11", label: "Nov 2026", revenue: 28900000, expense: 13900000, invoices: 30, attendance: 96 },
+  { period: "2026-12", label: "Des 2026", revenue: 28640000, expense: 10826000, invoices: 31, attendance: 96 },
+];
+
 export const demoAccountBalances = [
   { code: "1100", name: "Bank KIDDLES BSD", type: "Aset", balance: 18250000 },
   { code: "1200", name: "Peralatan kantor", type: "Aset", balance: 3996000 },
