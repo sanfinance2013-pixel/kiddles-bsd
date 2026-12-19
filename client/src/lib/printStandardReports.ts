@@ -39,15 +39,6 @@ ul.check { margin: 6px 0; padding-left: 18px; }
 @media print { .no-print { display: none !important; } }
 `;
 
-/** Deteksi iOS / iPadOS (termasuk iPad desktop-mode Safari). */
-function isIOSLike() {
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent || "";
-  const iOS = /iPad|iPhone|iPod/.test(ua);
-  const iPadOS = navigator.platform === "MacIntel" && (navigator as Navigator & { maxTouchPoints?: number }).maxTouchPoints! > 1;
-  return iOS || iPadOS;
-}
-
 function buildFullHtml(title: string, bodyHtml: string) {
   const safeTitle = title.replace(/</g, "");
   return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${safeTitle}</title><style>${standardPrintCss}
@@ -60,13 +51,6 @@ function buildFullHtml(title: string, bodyHtml: string) {
   <span style="font-size:12px;color:#68717b;align-self:center">iPad: ketuk tombol lalu pilih <b>Save as PDF</b> / Print</span>
 </div>
 <main class="doc">${bodyHtml}</main>
-<script>
-window.onload = function () {
-  // Di desktop: auto print. Di iPad: biarkan user ketuk tombol (auto-print sering gagal).
-  var ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (!ios) { try { window.focus(); window.print(); } catch (e) {} }
-};
-</script>
 </body></html>`;
 }
 
@@ -108,45 +92,13 @@ export function openStandardPrint(title: string, bodyHtml: string): boolean {
       printWindow.document.open();
       printWindow.document.write(html);
       printWindow.document.close();
-      // iPad: juga unduh HTML supaya bisa dibuka offline / Share Sheet
-      if (isIOSLike()) {
-        downloadReportHtml(`${safeName}.html`, title, bodyHtml);
-      }
       return true;
     } catch {
       try { printWindow.close(); } catch { /* ignore */ }
     }
   }
 
-  // 2) Fallback iframe (beberapa browser iOS mengizinkan print dari iframe)
-  try {
-    const iframe = document.createElement("iframe");
-    iframe.setAttribute("title", title);
-    iframe.style.position = "fixed";
-    iframe.style.right = "0";
-    iframe.style.bottom = "0";
-    iframe.style.width = "0";
-    iframe.style.height = "0";
-    iframe.style.border = "0";
-    document.body.appendChild(iframe);
-    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    if (doc) {
-      doc.open();
-      doc.write(html);
-      doc.close();
-      setTimeout(() => {
-        try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        } catch { /* ignore */ }
-        setTimeout(() => iframe.remove(), 5000);
-      }, 400);
-    }
-  } catch {
-    /* ignore */
-  }
-
-  // 3) Selalu sediakan unduhan HTML di iPad / jika popup gagal
+  // Fallback tunggal: unduh satu file HTML yang dapat dibuka dari Files lalu dicetak.
   downloadReportHtml(`${safeName}.html`, title, bodyHtml);
   return true;
 }
