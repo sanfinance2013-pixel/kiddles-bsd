@@ -1233,6 +1233,28 @@ function printDemoParentStatement() {
   return openPrintDocument(`Laporan Murid ${student.fullName}`, `<div class="head"><div><div class="brand">KIDDLES BSD</div><div class="muted">Laporan perkembangan dan administrasi murid · Data demo</div></div><div class="meta"><strong>PORTAL ORANG TUA</strong><br>Desember 2026</div></div><h1>Ringkasan Murid</h1><div class="box"><strong>${escapeHtml(student.fullName)}</strong><br>No. induk: ${escapeHtml(student.studentNo)} · Program: ${escapeHtml(student.program)}<br>Wali: ${escapeHtml(student.guardianName)} · ${escapeHtml(student.guardianPhone)}</div><table><tbody><tr><td>Status murid</td><td>${student.status === "active" ? "Aktif" : "Cuti"}</td></tr><tr><td>Status kelas</td><td>${student.classStatus === "active" ? "Aktif" : "Tidak aktif"}</td></tr><tr><td>Sisa course</td><td>${student.remainingSessions} sesi</td></tr><tr><td>Kehadiran periode</td><td>96% · 24 dari 25 sesi</td></tr><tr class="total"><td>Invoice berikutnya</td><td>${money(demoInvoices[0].total)}</td></tr></tbody></table><div class="footer">DOKUMEN DEMO — Ringkasan untuk orang tua/wali. Data contoh untuk presentasi.</div>`);
 }
 
+const demoRevenueRows = [
+  { label: "Kelas reguler dan term course", account: "4100 Pendapatan kursus", amount: 21400000 },
+  { label: "Private, conversation, dan HSK", account: "4110 Pendapatan program khusus", amount: 7240000 },
+];
+const demoExpenseRows = [
+  { label: "Honor guru dan payroll", account: "5300 Beban tenaga pengajar", amount: 8850000 },
+  { label: "Bahan ajar dan worksheet", account: "5100 Beban bahan ajar", amount: 1250000 },
+  { label: "Operasional dan kebersihan", account: "5200 Beban operasional", amount: 680000 },
+  { label: "Administrasi bank dan layanan", account: "5250 Beban administrasi", amount: 46000 },
+];
+const demoBalanceRows = [
+  { label: "Bank KIDDLES BSD", account: "1100 · Aset lancar", amount: 18250000 },
+  { label: "Peralatan kantor dan QR stand", account: "1200 · Aset tetap", amount: 3996000 },
+  { label: "Utang usaha procurement", account: "2100 · Liabilitas", amount: 3996000 },
+  { label: "Modal dan laba ditahan", account: "3100 · Ekuitas", amount: 18254000 },
+];
+
+function DemoReportDetails() {
+  const outstanding = demoInvoices.filter((invoice) => invoice.status !== "paid");
+  return <div className="page-stack" style={{ marginTop: 18 }}><section className="panel"><SectionHeader eyebrow="Rincian laporan dummy" title="Laba-rugi dan neraca" description="Contoh data terisi agar calon buyer dapat melihat bentuk laporan sebelum memakai data operasional." /><div className="report-summary-grid"><section><h3>Pendapatan</h3><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>Uraian</th><th>Akun</th><th>Nominal</th></tr></thead><tbody>{demoRevenueRows.map((row) => <tr key={row.label}><td>{row.label}</td><td>{row.account}</td><td><strong>{money(row.amount)}</strong></td></tr>)}<tr><td colSpan={2}><strong>Total pendapatan</strong></td><td><strong>{money(demoReport.revenue)}</strong></td></tr></tbody></table></div></section><section><h3>Beban</h3><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>Uraian</th><th>Akun</th><th>Nominal</th></tr></thead><tbody>{demoExpenseRows.map((row) => <tr key={row.label}><td>{row.label}</td><td>{row.account}</td><td><strong>{money(row.amount)}</strong></td></tr>)}<tr><td colSpan={2}><strong>Total beban</strong></td><td><strong>{money(demoReport.expense)}</strong></td></tr></tbody></table></div></section></div></section><section className="panel"><SectionHeader eyebrow="Posisi keuangan" title="Neraca ringkas terisi" description="Aset, liabilitas, dan ekuitas pada akhir periode demo." /><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>Uraian</th><th>Klasifikasi akun</th><th>Saldo</th></tr></thead><tbody>{demoBalanceRows.map((row) => <tr key={row.label}><td>{row.label}</td><td>{row.account}</td><td><strong>{money(row.amount)}</strong></td></tr>)}</tbody></table></div></section><section className="panel"><SectionHeader eyebrow="Piutang pelanggan" title="Invoice yang masih terbuka" description="Contoh daftar yang perlu ditindaklanjuti oleh Admin." /><div className="snapshot-table-wrap"><table className="data-table"><thead><tr><th>No. invoice</th><th>Murid</th><th>Jatuh tempo</th><th>Status</th><th>Sisa</th></tr></thead><tbody>{outstanding.map((invoice) => <tr key={invoice.id}><td><strong>{invoice.invoiceNumber}</strong></td><td>{invoice.studentName}</td><td>{demoDate(invoice.dueDate)}</td><td><StatusPill tone="orange">{demoStatusLabel(invoice.status)}</StatusPill></td><td><strong>{money(invoice.total - invoice.paidAmount)}</strong></td></tr>)}<tr><td colSpan={4}><strong>Total piutang demo</strong></td><td><strong>{money(outstanding.reduce((sum, invoice) => sum + invoice.total - invoice.paidAmount, 0))}</strong></td></tr></tbody></table></div></section></div>;
+}
+
 function DemoCrmPage({ onNotify }: { onNotify: (message: string) => void }) {
   const [rows, setRows] = useState(demoLeads);
   const columns = [{ key: "new", label: "Baru", tone: "pink" as Tone }, { key: "contacted", label: "Dihubungi", tone: "blue" as Tone }, { key: "trial_scheduled", label: "Trial dijadwalkan", tone: "orange" as Tone }, { key: "trial_done", label: "Sudah trial", tone: "lime" as Tone }, { key: "enrolled", label: "Daftar", tone: "lime" as Tone }];
@@ -1380,7 +1402,7 @@ function PublicDemoShell() {
                 : activePage === "billing" ? <DemoBillingPage onNotify={notify} />
                   : activePage === "procurement" ? <DemoProcurementPage onNotify={notify} />
                       : activePage === "finance" ? <><DemoFinancePage onNotify={notify} /><DemoDocumentCenter onNotify={notify} /></>
-                      : activePage === "reports" ? <DemoReportsPage onNotify={notify} />
+                      : activePage === "reports" ? <><DemoReportsPage onNotify={notify} /><DemoReportDetails /></>
                         : activePage === "tax" ? <DemoTaxPage onNotify={notify} />
                           : activePage === "portal" ? <DemoPortalPage />
                             : <DemoSettingsPage onNotify={notify} />;
